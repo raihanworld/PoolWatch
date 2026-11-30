@@ -1,0 +1,12 @@
+# Build output: the exe is published under Releases, not kept in the repository.
+*.exe
+*.pdb
+
+# What the tests write: logs, captures and readings from the PC they ran on.
+tests/out/
+
+# Windows and editor leftovers
+Thumbs.db
+desktop.ini
+.vs/
+.vscode/
