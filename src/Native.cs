@@ -15,6 +15,7 @@ namespace PoolWatch
         public const int StatusPrivilegeNotHeld = unchecked((int)0xC0000061);
 
         public const int SystemPerformanceInformation = 2;
+        public const int SystemProcessInformation = 5;
         public const int SystemPoolTagInformation = 22;
         public const int SystemMemoryListInformation = 80;
 

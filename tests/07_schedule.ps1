@@ -48,6 +48,14 @@ function Set-FieldExpect([string]$text, [string]$statusPattern) {
 }
 function Near([datetime]$a, [datetime]$b, [double]$minutes) { [math]::Abs(($a - $b).TotalMinutes) -le $minutes }
 function Run-AsTrigger { $f = Facts; if ($f) { [void]$f.Task.Run($null) } }     # passes the literal $(Arg0), as a trigger does
+function Shown([string]$caption) { $c = Find-Control $script:pw $caption; ($c -ne [IntPtr]::Zero) -and [Ui]::IsWindowVisible($c) }
+# 2.1 (SPEC section 6): with less paged pool in RAM than the skip limit (1 GB for "Never skip") the
+# button asks first; "Move anyway" answers only after 0.5 s.
+function Press-Move {
+    [void](Press 'Move out of RAM now' 800)
+    if (Shown 'Move anyway') { Write-Host '      (asked first; pressing Move anyway)'; [void](Press 'Move anyway' 300) }
+}
+function InRamMB { (Get-Counter '\Memory\Pool Paged Resident Bytes').CounterSamples[0].CookedValue / 1MB }
 
 Write-Host '--- guards that need no window ---'
 $code = Invoke-PoolWatch @('--task-install', 'S-1-0-0')
@@ -95,7 +103,7 @@ Check 'the view shows the next run' (@($d.Text | Where-Object { $_ -match '^Toda
 
 Write-Host '--- a move by hand, through the task ---'
 $n0 = Newest
-[void](Press 'Move out of RAM now' 300)
+Press-Move
 $e = Wait-Entry $n0 'hand' 25
 Check 'a run log entry of kind "hand" appears' ($null -ne $e) (Newest)
 if ($e) { Check 'it says moved, status 0, and (simulated) half as much in RAM' ($e.Result -eq 'moved' -and $e.Status -eq '00000000' -and $e.After -gt 0 -and [math]::Abs($e.After * 2 - $e.Before) -le 8192) ("before {0:N0} MB, after {1:N0} MB" -f ($e.Before / 1MB), ($e.After / 1MB)) }
@@ -142,6 +150,25 @@ Check 'every 5 minutes again: the next run is five minutes from now' $ok ("next 
 
 Write-Host '--- the skip rules, with runs started the way a trigger starts them ---'
 [void](Press '8 GB')
+# 2.1: with the limit at 8 GB the button asks first (SPEC section 6). Before the skipped run, so the
+# order Recent runs is checked in below stays as it was.
+if ((InRamMB) -lt 7800) {
+    Write-Host '--- asking first when little is in RAM ---'
+    $n0 = Newest
+    [void](Press 'Move out of RAM now' 800)
+    $d = D
+    Check 'limit 8 GB: the button asks first' ((Shown 'Move anyway') -and (Shown 'Cancel') -and -not (Shown 'Move out of RAM now')) ''
+    Check 'the status line holds the question' ($d.Map['status'] -match 'Only .+ of paged pool is in RAM\. Moving now mostly pushes programs'' memory out, and they take it back within minutes\. Move anyway\?$') $d.Map['status']
+    [void](Save-Capture $script:pw 'schedule_ask')
+    [void](Press 'Cancel' 1500)
+    $d = D
+    Check 'Cancel: nothing moves, the button is back and the status line says Cancelled' ((Newest) -eq $n0 -and (Shown 'Move out of RAM now') -and -not (Shown 'Move anyway') -and $d.Map['status'] -match 'Cancelled\. Nothing was changed\.$') $d.Map['status']
+    [void](Press 'Move out of RAM now' 800)
+    [void](Press 'Move anyway' 300)
+    $e = Wait-Entry $n0 'hand' 25
+    Check 'Move anyway: the move runs' ($e -and $e.Result -eq 'moved') (Newest)
+    Start-Sleep -Seconds 6
+} else { Skip ("asking first: {0:N0} MB of paged pool is in RAM, not below the 8 GB limit" -f (InRamMB)) }
 $n0 = Newest; Run-AsTrigger; $e = Wait-Entry $n0 'auto' 20
 Check 'limit 8 GB: the scheduled run is skipped as "low"' ($e -and $e.Result -eq 'low' -and $e.LimitMB -eq 8192 -and $e.After -eq $e.Before -and $e.Status -eq '00000000') (Newest)
 Start-Sleep -Seconds 6

@@ -24,9 +24,12 @@ namespace PoolWatch
         public readonly SegmentGroup Mode, Unit, Skip;
         public readonly Field Number, Time;
         public readonly PushButton MoveNow;
+        // While a move by hand asks first (spec 6), in MoveNow's place.
+        public readonly PushButton AskMove, AskCancel;
         public readonly LinkButton UpdateLink;
 
-        int left, contentRight, yTitle, yIntro, introLines, yRows, yInfo, yLog, logRows, logRowH;
+        int left, contentRight, yTitle, yIntro, introLines, yRows, yInfo, yLog, logRows, logRowH, actionsLeft;
+        Rectangle moveRect;
         bool arrangedDaily;
         readonly int[] rowTop = new int[4];
         readonly int[] rowH = new int[4];
@@ -43,6 +46,8 @@ namespace PoolWatch
             Skip = new SegmentGroup(app.Skin, "Skip a run when little is in RAM", "Never skip", "2 GB", "4 GB", "8 GB");
             FullSwitch = new Switch(app.Skin, "Skip while something is full screen");
             MoveNow = new PushButton(app.Skin, "Move out of RAM now", false);
+            AskMove = new PushButton(app.Skin, "Move anyway", false);
+            AskCancel = new PushButton(app.Skin, "Cancel", false);
             UpdateLink = new LinkButton(app.Skin, "Update it");
             Controls.Add(AutoSwitch);
             Controls.Add(Mode);
@@ -52,6 +57,8 @@ namespace PoolWatch
             Controls.Add(Skip);
             Controls.Add(FullSwitch);
             Controls.Add(MoveNow);
+            Controls.Add(AskMove);
+            Controls.Add(AskCancel);
             Controls.Add(UpdateLink);
         }
 
@@ -99,7 +106,9 @@ namespace PoolWatch
 
             yInfo = rowTop[3] + rowH[3] + Px(16);
             Size mb = MoveNow.PreferredWithRing(ui);
-            Place(MoveNow, new Rectangle(contentRight - mb.Width, yInfo, mb.Width, mb.Height), true);
+            moveRect = new Rectangle(contentRight - mb.Width, yInfo, mb.Width, mb.Height);
+            actionsLeft = contentRight - Math.Max(mb.Width, AskPairWidth(ui));
+            PlaceMoveButtons(ui);
             int line3 = yInfo + 2 * ui.Body.LineHeight + Px(4);
             Size ul = UpdateLink.Preferred(ui);
             int ux = left + Px(20) + ui.Body.Width("The copy that runs automatically is from another build.") + Px(6);
@@ -110,6 +119,22 @@ namespace PoolWatch
             logRows = Math.Max(0, Math.Min(20, (bottom - yLog - ui.Semi.LineHeight) / logRowH));
             sigSkip = sigInfo = sigLog = "";
             Invalidate(true);
+        }
+
+        int AskPairWidth(Ui ui)
+        {
+            return AskMove.Preferred(ui).Width + Px(8) + AskCancel.Preferred(ui).Width;
+        }
+
+        // "Move out of RAM now", or while it asks first "Move anyway" and "Cancel", ending where it ends.
+        void PlaceMoveButtons(Ui ui)
+        {
+            bool asking = app.AskView == 2;
+            Place(MoveNow, moveRect, !asking);
+            Size ac = AskCancel.Preferred(ui), am = AskMove.Preferred(ui);
+            Rectangle cancel = new Rectangle(contentRight - ac.Width, yInfo, ac.Width, moveRect.Height);
+            Place(AskCancel, cancel, asking);
+            Place(AskMove, new Rectangle(cancel.Left - Px(8) - am.Width, yInfo, am.Width, moveRect.Height), asking);
         }
 
         static string LongerOf(Ui ui, string a, string b, int width)
@@ -184,6 +209,7 @@ namespace PoolWatch
                 // the rows below it.
                 if (arrangedDaily != a.Daily && Width > 0) Arrange();
                 else ArrangeHowOften(ui);
+                PlaceMoveButtons(ui);
                 UpdateLink.Visible = CopyStale;
             }
             OnTick();
@@ -196,7 +222,7 @@ namespace PoolWatch
 
         Rectangle InfoRect
         {
-            get { return Rectangle.FromLTRB(left, yInfo, Math.Max(left + 1, MoveNow.Left - 1), yInfo + 3 * U.Body.LineHeight + Px(4)); }
+            get { return Rectangle.FromLTRB(left, yInfo, Math.Max(left + 1, actionsLeft - 1), yInfo + 3 * U.Body.LineHeight + Px(4)); }
         }
 
         Rectangle LogRect
@@ -291,7 +317,7 @@ namespace PoolWatch
             p.Text("Next run", ui.Body, left, b1, ink2);
             p.Mixed(Rich.Get(NextText(now), ui.Body, ink, ui.Fig13, ink), lx, b1);
             p.Text("Last run", ui.Body, left, b2, ink2);
-            int lastW = MoveNow.Left - Px(16) - lx;
+            int lastW = actionsLeft - Px(16) - lx;
             p.Mixed(Rich.Get(Painter.Fit(Words.LastRunValue(app.LastRun, now), ui.Body, lastW), ui.Body, ink, ui.Fig13, ink), lx, b2);
             if (CopyStale)
             {
@@ -336,6 +362,11 @@ namespace PoolWatch
             Control[] row = { AutoSwitch, Mode, Skip, FullSwitch };
             foreach (Control c in row) if (c.Left < helpRight) bad += c.Text + " crowds its help text; ";
             if (ui.Semi.Width(rowNames[2]) > Skip.Left - left - Px(16)) bad += "skip row name runs into its control; ";
+            // The question of a move by hand that asks first (spec 6) is one status line here.
+            string question = Words.AskLittleInRam(888.8 * 1024 * 1024);
+            int room = StatusRoom(false);
+            if (ui.Note.Width(question) > room) bad += "the question does not fit the status line (" + ui.Note.Width(question) + " > " + room + "); ";
+            if (actionsLeft < left + Px(110) + Px(120)) bad += "the move buttons crowd the run block; ";
             return bad;
         }
 

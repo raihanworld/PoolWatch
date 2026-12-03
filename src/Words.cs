@@ -126,10 +126,26 @@ namespace PoolWatch
         public static readonly string AskingPermission = "Asking Windows for permission" + Fmt.Ellipsis;
         public static readonly string Cancelled = "Cancelled. Nothing was changed.";
 
+        // Said after every move by hand: the drop in memory in use is not RAM freed for good (spec 6).
+        public const string TakeBack = "Programs take it back in minutes.";
+
         public static string MovedByHand(double resBefore, double resAfter, double useBefore, double useAfter)
         {
             return "Moved out of RAM. Paged pool in RAM: " + Fmt.Bytes(resBefore) + " " + Fmt.Arrow + " " + Fmt.Bytes(resAfter) +
-                   ". Memory in use: " + Fmt.Bytes(useBefore) + " " + Fmt.Arrow + " " + Fmt.Bytes(useAfter) + ".";
+                   ". Memory in use: " + Fmt.Bytes(useBefore) + " " + Fmt.Arrow + " " + Fmt.Bytes(useAfter) + ". " + TakeBack;
+        }
+
+        // The question before a move by hand that would gain little (spec 6, "Asking first").
+        public static string AskLittleInRam(double resident)
+        {
+            return "Only " + Fmt.Bytes(resident) + " of paged pool is in RAM. Moving now mostly pushes programs' memory out, " +
+                   "and they take it back within minutes. Move anyway?";
+        }
+
+        // The Memory in use strip's third note (5.7), shown from 1 GB of modified memory.
+        public static string Modified(double bytes)
+        {
+            return Fmt.Bytes(bytes) + " waiting to be written to disk";
         }
 
         public static string Refused(int code)
@@ -191,7 +207,7 @@ namespace PoolWatch
         // The notification for a move started from the icon's menu while the window is hidden.
         public static string MovedNotice(double resBefore, double resAfter)
         {
-            return "Moved out of RAM. Paged pool in RAM: " + Fmt.Bytes(resBefore) + " " + Fmt.Arrow + " " + Fmt.Bytes(resAfter) + ".";
+            return "Moved out of RAM. Paged pool in RAM: " + Fmt.Bytes(resBefore) + " " + Fmt.Arrow + " " + Fmt.Bytes(resAfter) + ". " + TakeBack;
         }
 
         static string Hex(uint code)

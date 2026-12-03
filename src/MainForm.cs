@@ -79,6 +79,9 @@ namespace PoolWatch
         double lastTable = -1e9, lastTray = -1e9, shotStart;
 
         // Move out of RAM (section 6).
+        bool askFromMenu;                     // the question was opened by the icon's menu
+        ProgramMemory programs;               // the bill pane's Memory in use part (5.7), made on first use
+        double lastParts = -1e9;
         Process trimProcess;
         double moveStarted;
         double moveBeforeResident, moveBeforeInUse;
@@ -122,6 +125,9 @@ namespace PoolWatch
 
             app.PhysTotalBytes = sampler.PhysicalTotalBytes;
             app.ResidentAvailable = sampler.ResidentAvailable;
+            int build, ubr;
+            WindowsFix.Read(out build, out ubr);
+            app.FixLine = WindowsFix.Line(build, ubr);
             if (shot != null)
             {
                 app.SortGrowth = shot.SortGrowth;
@@ -554,6 +560,8 @@ namespace PoolWatch
         void ShowView(int i, bool animate)
         {
             if (i < 0 || i > 3) return;
+            // Showing another view leaves a question unanswered: nothing is moved (spec 6).
+            if (app.AskView >= 0 && app.AskView != i) CloseAsk(true);
             current = i;
             for (int k = 0; k < views.Length; k++) views[k].IsCurrent = k == i;
             views[i].Visible = true;
@@ -597,8 +605,11 @@ namespace PoolWatch
         {
             bar.TabChosen += delegate(int i) { ShowView(i, true); };
             bar.ShowLast.SelectedChanged += delegate { SetSpan(AppState.Spans[bar.ShowLast.Selected]); };
-            monitor.GutterMove.Activated += delegate { StartMove(); };
-            monitor.BillMove.Activated += delegate { StartMove(); };
+            monitor.GutterMove.Activated += delegate { RequestMove(0, false, monitor.GutterMove); };
+            monitor.BillMove.Activated += delegate { RequestMove(0, true, monitor.BillMove); };
+            monitor.GutterAsk.Activated += delegate { MoveAnyway(); };
+            monitor.BillAsk.Activated += delegate { MoveAnyway(); };
+            monitor.AskCancel.Activated += delegate { CloseAsk(true); };
             monitor.CopyLink.Activated += delegate { CopyReadings(); };
             monitor.ScheduleLink.Activated += delegate { ShowView(2, true); };
             monitor.TagsLink.Activated += delegate { ShowView(1, true); };
@@ -627,7 +638,9 @@ namespace PoolWatch
                 SaveAuto();
                 SetStatus(Words.Saved, StatusKind.Success);
             };
-            schedule.MoveNow.Activated += delegate { StartMove(); };
+            schedule.MoveNow.Activated += delegate { RequestMove(2, false, schedule.MoveNow); };
+            schedule.AskMove.Activated += delegate { MoveAnyway(); };
+            schedule.AskCancel.Activated += delegate { CloseAsk(true); };
             schedule.UpdateLink.Activated += delegate { UpdateCopy(); };
 
             settings.Workaround.Toggled += delegate { ToggleWorkaround(settings.Workaround.On); };
@@ -803,6 +816,11 @@ namespace PoolWatch
                 tray.Dispose();
                 tray = null;
             }
+            if (programs != null)
+            {
+                programs.Dispose();
+                programs = null;
+            }
             base.OnFormClosed(e);
         }
 
@@ -815,6 +833,7 @@ namespace PoolWatch
 
         void HideToTray()
         {
+            CloseAsk(true);
             Hide();
             if (tray != null && Settings.GetInt("TrayHintShown", 0) != 1)
             {
@@ -838,7 +857,7 @@ namespace PoolWatch
             tray.MovePending = delegate { return app.MovePending; };
             tray.OpenRequested += OpenFromTray;
             tray.MenuOpening += TryDirectAtClick;
-            tray.MoveRequested += delegate { StartMove(true); };
+            tray.MoveRequested += TrayMove;
             tray.ExitRequested += RequestExit;
             tray.Show();
         }
@@ -1019,6 +1038,10 @@ namespace PoolWatch
             // (the snapshots behind change per minute are 10 s apart anyway; 5.8 says "at most").
             double tableEvery = current == 1 ? 1.95 : 9.95;
             if (now - lastTable >= tableEvery && visible && (current == 1 || (current == 0 && monitor.BillVisible))) RefreshTable(now);
+            // The Memory in use part: one class 5 call every 10 s, only while it shows (5.7, section 11).
+            if (visible && current == 0 && monitor.PartsShown && !app.Demo && (now - lastParts >= 9.95 || !app.Parts.Valid)) RefreshParts(now);
+            // A resize that moved the asking button between the gutter and the bill pane (spec 6).
+            if (app.AskView == 0 && monitor.BillVisible != app.AskInBill) CloseAsk(true);
             if (shot == null) WatchWorkaround(now);
             if (shot == null)
             {
@@ -1039,6 +1062,22 @@ namespace PoolWatch
                 timer.Stop();
                 RenderShot();
             }
+        }
+
+        void RefreshParts(double now)
+        {
+            if (programs == null) programs = new ProgramMemory();
+            bool ok = programs.Refresh();
+            Sample s = sampler.Current;
+            string[] names = new string[MemoryParts.ProgramRows];
+            double[] top = new double[MemoryParts.ProgramRows];
+            for (int k = 0; k < names.Length; k++)
+            {
+                names[k] = programs.TopName(k);
+                top[k] = programs.TopBytes(k);
+            }
+            app.Parts.Set(s.InUseBytes, ok, names, top, programs.OthersBytes, s.PagedResidentBytes, s.NonPagedBytes, s.FileCacheBytes);
+            lastParts = now;
         }
 
         void RefreshTable(double now)
@@ -1182,9 +1221,77 @@ namespace PoolWatch
 
         // --- move out of RAM (section 6) ------------------------------------------------------
 
-        void StartMove()
+        // A move button: moves at once, or asks first when little paged pool is in RAM (spec 6).
+        void RequestMove(int view, bool inBill, Control pressed)
         {
-            StartMove(false);
+            if (shot != null || app.MovePending) return;
+            double resident = sampler.Current.PagedResidentBytes;
+            if (!AutoHelper.AskFirst(app.ResidentAvailable ? resident : double.NaN, app.Auto.SkipBelowMB))
+            {
+                StartMove(false);
+                return;
+            }
+            OpenAsk(view, inBill, resident, pressed != null && pressed.Focused, false);
+        }
+
+        // The icon's menu cannot ask, so it opens the window and asks on the Monitor view (5.18).
+        void TrayMove()
+        {
+            if (shot != null || app.MovePending) return;
+            double resident = sampler.Current.PagedResidentBytes;
+            if (!AutoHelper.AskFirst(app.ResidentAvailable ? resident : double.NaN, app.Auto.SkipBelowMB))
+            {
+                StartMove(true);
+                return;
+            }
+            OpenFromTray();
+            if (current != 0) ShowView(0, false);
+            OpenAsk(0, monitor.BillVisible, resident, false, true);
+        }
+
+        void OpenAsk(int view, bool inBill, double resident, bool moveFocus, bool fromMenu)
+        {
+            app.AskView = view;
+            app.AskInBill = view == 0 && inBill;
+            app.AskResident = resident;
+            app.AskTime = sampler.Now();
+            askFromMenu = fromMenu;
+            if (!app.AskInBill) SetStatus(app.AskText, StatusKind.Plain);
+            views[view].SyncState();
+            if (moveFocus)
+            {
+                Control cancel = view == 0 ? (Control)monitor.AskCancel : schedule.AskCancel;
+                if (cancel.Visible && cancel.CanFocus && FocusGate.MayFocus(cancel)) cancel.Focus();
+            }
+        }
+
+        // "Move anyway": ignored for the first 0.5 s, so a double click on the move button cannot answer.
+        void MoveAnyway()
+        {
+            if (app.AskView < 0 || sampler.Now() - app.AskTime < 0.5) return;
+            bool fromMenu = askFromMenu;
+            CloseAsk(false);
+            StartMove(fromMenu);
+        }
+
+        // Ends the question: cancelled (Cancel, another view, hiding, a resize) or answered.
+        void CloseAsk(bool cancelled)
+        {
+            if (app.AskView < 0) return;
+            int view = app.AskView;
+            string question = app.AskText;
+            bool hadFocus = monitor.GutterAsk.Focused || monitor.BillAsk.Focused || monitor.AskCancel.Focused ||
+                            schedule.AskMove.Focused || schedule.AskCancel.Focused;
+            app.AskView = -1;
+            askFromMenu = false;
+            views[view].SyncState();
+            if (cancelled) SetStatus(Words.Cancelled, StatusKind.Plain);
+            else if (app.Status == question) SetStatus("", StatusKind.Plain);
+            if (hadFocus)
+            {
+                Control back = view == 2 ? (Control)schedule.MoveNow : monitor.BillVisible ? (Control)monitor.BillMove : monitor.GutterMove;
+                if (back.Visible && back.CanFocus && FocusGate.MayFocus(back)) back.Focus();
+            }
         }
 
         void StartMove(bool fromMenu)
@@ -1775,7 +1882,8 @@ namespace PoolWatch
                           Fmt.Rate(v(History.SProcStarts)) + " process starts per second, " +
                           Fmt.Count(v(History.STokHeld)) + " tokens held");
             sb.AppendLine("Memory in use: " + Fmt.Bytes(v(History.SInUse)) + " of " + Fmt.Bytes(app.PhysTotalBytes) +
-                          ", " + Fmt.Bytes(v(History.SAvail)) + " available, " + Fmt.Bytes(v(History.SCached)) + " cached");
+                          ", " + Fmt.Bytes(v(History.SAvail)) + " available, " + Fmt.Bytes(v(History.SCached)) + " cached, " +
+                          Words.Modified(v(History.SModified)));
             sb.AppendLine("Commit: " + Fmt.Bytes(v(History.SCommit)) + " of " + Fmt.Bytes(v(History.SCommitLimit)));
             sb.AppendLine("CPU: " + Fmt.Percent(v(History.SCpu)) + ", kernel " + Fmt.Percent(v(History.SCpuKernel)));
             sb.AppendLine("Focus timeout: " + (app.FltKnown ? Fmt.Count(app.FltLive) + " ms" : "unknown"));

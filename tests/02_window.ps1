@@ -37,7 +37,7 @@ function Set-Client([int]$w100, [int]$h100) {
     [void][Ui]::SetWindowPos($h, [IntPtr]::Zero, 0, 0, (Px $w100) + $fw, (Px $h100) + $fh, 0x0016); Start-Sleep -Milliseconds 900
 }
 $views = [ordered]@{
-    'Monitor'   = @{ Key = 'monitor';  Shown = @('Move out of RAM'); Words = @('Paged pool', 'Non-paged pool', 'Token leak', 'Memory in use', 'Commit', 'CPU') }
+    'Monitor'   = @{ Key = 'monitor';  Shown = @('Move out of RAM'); Words = @('Paged pool', 'Non-paged pool', 'Token leak', 'Memory in use', 'Commit', 'CPU', 'All other programs', 'File cache') }
     'Pool tags' = @{ Key = 'tags';     Shown = @('Size', 'Growth'); Words = @('Kernel pool', 'Largest pool tags', 'What it is', 'Change per minute', 'Sort by') }
     'Schedule'  = @{ Key = 'schedule'; Shown = @('Run automatically', 'Every', 'Daily at', 'Never skip', '2 GB', '4 GB', '8 GB', 'Skip while something is full screen', 'Move out of RAM now'); Words = @('Schedule', 'Run automatically', 'How often', 'Next run', 'Last run', 'Recent runs') }
     'Settings'  = @{ Key = 'settings'; Shown = @('Token-leak workaround', 'Keep it on', 'Start with Windows', '0.5 s', '1 s', '2 s', '5 s', 'Keep on top', 'Follow Windows', 'Light', 'Dark'); Words = @('Token leak', 'Window', 'Update every', 'Appearance') }

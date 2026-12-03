@@ -9,7 +9,7 @@ namespace PoolWatch
     {
         public const int SPaged = 0, SResident = 1, SNonPaged = 2, SProcStarts = 3, STokGraph = 4,
                          STokReadout = 5, STokHeld = 6, SInUse = 7, SAvail = 8, SCached = 9, SCommit = 10,
-                         SCommitLimit = 11, SCpu = 12, SCpuKernel = 13, STokAge = 14, SeriesCount = 15;
+                         SCommitLimit = 11, SCpu = 12, SCpuKernel = 13, STokAge = 14, SModified = 15, SeriesCount = 16;
 
         // Two hours at the fastest update speed (0.5 s), plus a little headroom.
         public const int DefaultCapacity = 7200 * 2 + 64;
@@ -56,6 +56,7 @@ namespace PoolWatch
             values[SInUse][i] = s.InUseBytes;
             values[SAvail][i] = s.AvailableBytes;
             values[SCached][i] = s.CachedBytes;
+            values[SModified][i] = s.ModifiedBytes;
             values[SCommit][i] = s.CommitBytes;
             values[SCommitLimit][i] = s.CommitLimitBytes;
             values[SCpu][i] = s.CpuTotalPct;

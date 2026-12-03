@@ -27,6 +27,8 @@ namespace PoolWatch
             Guard("plot_cache", CacheChecks);
             Guard("figure_checks", FigureChecks);
             Guard("bill_checks", BillChecks);
+            Guard("v21_live_checks", V21LiveChecks);
+            Guard("v21_render_checks", V21RenderChecks);
             Guard("focus_gate_checks", FocusGateChecks);
             Guard("activation_call_checks", ActivationCallChecks);
             Guard("marker_word_checks", MarkerWordChecks);
@@ -669,6 +671,130 @@ namespace PoolWatch
                 Check("bill_sentence_is_kernel_pool_in_ram", painted.Contains(want),
                       "want \"" + want + "\"; painted " + string.Join(" | ", painted.FindAll(delegate(string t) { return t.StartsWith("Memory held"); }).ToArray()));
             }
+        }
+
+        // --- 2.1 -----------------------------------------------------------------------------------
+
+        // Section 4 and 3.6 on this PC: memory in use leaves out modified memory; class 5 parses.
+        static void V21LiveChecks()
+        {
+            using (Sampler s = new Sampler())
+            {
+                Thread.Sleep(200);
+                s.Sample();
+                Sample c = s.Current;
+                double sum = c.InUseBytes + c.AvailableBytes + c.ModifiedBytes;
+                Check("v21_live_in_use_plus_available_plus_modified_is_total", Math.Abs(sum - s.PhysicalTotalBytes) <= 4096,
+                      "in use " + I(c.InUseBytes / MB) + " MB + available " + I(c.AvailableBytes / MB) + " MB + modified " + I(c.ModifiedBytes / MB) +
+                      " MB = " + I(sum / MB) + " MB, total " + I(s.PhysicalTotalBytes / MB) + " MB");
+                Check("v21_live_modified_plausible", c.ModifiedBytes >= 0 && c.ModifiedBytes < s.PhysicalTotalBytes, "modified " + I(c.ModifiedBytes / MB) + " MB");
+                Check("v21_live_cached_has_modified", Math.Abs(c.CachedBytes - c.StandbyBytes - c.ModifiedBytes) < 1, "");
+                Check("v21_live_file_cache_plausible", c.FileCacheBytes > 0 && c.FileCacheBytes < c.InUseBytes,
+                      "file cache " + I(c.FileCacheBytes / MB) + " MB, in use " + I(c.InUseBytes / MB) + " MB");
+                using (ProgramMemory pm = new ProgramMemory())
+                {
+                    bool ok = pm.Refresh();
+                    Check("v21_live_class5_query", ok && pm.Processes > 10, "status 0x" + pm.Status.ToString("X8") + ", length " + pm.Length + ", processes " + pm.Processes);
+                    if (ok)
+                    {
+                        long own;
+                        using (System.Diagnostics.Process me = System.Diagnostics.Process.GetCurrentProcess())
+                        {
+                            me.Refresh();
+                            own = me.WorkingSet64;
+                            long ws = pm.WorkingSetOf(me.Id);
+                            double d = own > 0 ? Math.Abs(ws - own) / (double)own : 1;
+                            Check("v21_live_class5_own_working_set", ws > 0 && d <= 0.25,
+                                  "class 5 says " + I(ws / MB) + " MB, Process.WorkingSet64 " + I(own / MB) + " MB");
+                        }
+                        Check("v21_live_class5_private_sum_below_in_use", pm.PrivateTotal > 0 && pm.PrivateTotal < c.InUseBytes + c.ModifiedBytes,
+                              "private sum " + I(pm.PrivateTotal / MB) + " MB, in use " + I(c.InUseBytes / MB) + " MB");
+                        Check("v21_live_class5_top_program", pm.TopName(0) != null && pm.TopBytes(0) > 0 && pm.TopBytes(0) >= pm.TopBytes(1), "");
+                    }
+                }
+            }
+        }
+
+        // What the 2.1 parts paint, and where the question and its buttons go (5.7, 5.9, 5.10, 6).
+        static void V21RenderChecks()
+        {
+            using (Ui ui = new Ui(1f, false))
+            using (Window w = new Window(ui, true))
+            {
+                MonitorView m = (MonitorView)w.Views[0];
+                w.Layout(new Size(1180, 860));
+                System.Collections.Generic.List<string> painted = Painted(m);
+                MemoryParts mp = w.App.Parts;
+                bool rows = painted.Contains("Memory in use") && painted.Contains("WSL and Docker") && painted.Contains("All other programs") &&
+                            painted.Contains("File cache") && painted.Contains("Other") && painted.Contains(Fmt.Bytes(mp.InUse));
+                Check("v21_bill_memory_part_painted", rows, string.Join(" | ", painted.ToArray()));
+
+                // A third memory note from 1 GB of modified memory, none below.
+                History h = w.App.History;
+                double[] v = new double[History.SeriesCount];
+                int last = h.Count - 1;
+                for (int k = 0; k < v.Length; k++) v[k] = h.Value(k, last);
+                v[History.SModified] = 11.9 * GB;
+                h.AddRaw(h.Time(last) + 1, v);
+                painted = Painted(m);
+                Check("v21_memory_note_modified_shown", painted.Contains("11.9 GB waiting to be written to disk"),
+                      string.Join(" | ", painted.FindAll(delegate(string t) { return t.Contains("waiting") || t.Contains("cached"); }).ToArray()));
+                v[History.SModified] = 0.9 * GB;
+                h.AddRaw(h.Time(h.Count - 1) + 1, v);
+                painted = Painted(m);
+                Check("v21_memory_note_modified_hidden_below_1_gb", !painted.Exists(delegate(string t) { return t.Contains("waiting to be written"); }), "");
+
+                // The question in the bill pane, with "Move anyway" and "Cancel" in place of the button.
+                w.App.AskView = 0;
+                w.App.AskInBill = true;
+                w.App.AskResident = 1.2 * GB;
+                m.SyncState();
+                painted = Painted(m);
+                Check("v21_ask_bill_question_painted", painted.Contains(w.App.AskText), string.Join(" | ", painted.ToArray()));
+                Check("v21_ask_bill_buttons", m.BillAsk.Visible && m.AskCancel.Visible && !m.BillMove.Visible && !m.ScheduleLink.Visible &&
+                      m.AskCancel.Left > m.BillAsk.Right, "");
+                string bad = ControlsBad(w.Bar, m, new Size(1180, 860));
+                Check("v21_ask_bill_controls_inside_and_apart", bad.Length == 0, bad);
+
+                // In the gutter when the bill pane is hidden (the question goes to the status line).
+                w.App.AskInBill = false;
+                w.Layout(new Size(960, 620));
+                Check("v21_ask_gutter_buttons", m.GutterAsk.Visible && m.AskCancel.Visible && !m.GutterMove.Visible && !m.BillAsk.Visible, "");
+                bad = ControlsBad(w.Bar, m, new Size(960, 620));
+                Check("v21_ask_gutter_controls_inside_and_apart", bad.Length == 0, bad);
+                w.App.AskView = -1;
+                m.SyncState();
+                Check("v21_ask_closed_restores_button", m.GutterMove.Visible && !m.GutterAsk.Visible && !m.AskCancel.Visible, "");
+
+                // The Schedule view's pair ends where "Move out of RAM now" ended.
+                ScheduleView sv = (ScheduleView)w.Views[2];
+                w.Layout(new Size(960, 620));
+                int right = sv.MoveNow.Right;
+                w.App.AskView = 2;
+                sv.SyncState();
+                Check("v21_ask_schedule_buttons", sv.AskMove.Visible && sv.AskCancel.Visible && !sv.MoveNow.Visible && sv.AskCancel.Right == right &&
+                      sv.AskCancel.Left > sv.AskMove.Right, "cancel ends at " + sv.AskCancel.Right + ", the button ended at " + right);
+                bad = ControlsBad(w.Bar, sv, new Size(960, 620));
+                Check("v21_ask_schedule_controls_inside_and_apart", bad.Length == 0, bad);
+                w.App.AskView = -1;
+                sv.SyncState();
+
+                // Settings: the line about Microsoft's fix, on the Token leak heading's line.
+                SettingsView st = (SettingsView)w.Views[3];
+                painted = Painted(st);
+                Check("v21_settings_fix_line_painted", painted.Contains(w.App.FixLine) && w.App.FixLine.Length > 0, w.App.FixLine);
+            }
+        }
+
+        static System.Collections.Generic.List<string> Painted(ViewBase v)
+        {
+            System.Collections.Generic.List<string> painted = new System.Collections.Generic.List<string>();
+            v.Record = painted;
+            using (Bitmap bmp = new Bitmap(Math.Max(1, v.Width), Math.Max(1, v.Height)))
+            using (Graphics g = Graphics.FromImage(bmp))
+                v.RenderInto(g);
+            v.Record = null;
+            return painted;
         }
 
         // --background: before the person activates the window no control can be selected, so
@@ -1317,6 +1443,16 @@ namespace PoolWatch
                         if (b.Length > 0) barBad += z.Width + "x" + z.Height + ": " + b;
                     }
                     Check("layout_top_bar_fits_at_" + at, barBad.Length == 0, barBad);
+
+                    // 5.7 part 7 fits at the default size (the tags part may then not).
+                    w.Layout(new Size(Px(1180, s), Px(860, s)));
+                    Check("v21_layout_memory_part_fits_at_default_at_" + at, ((MonitorView)w.Views[0]).PartsShown, w.Views[0].LayoutSignature());
+                    // The status line after a move by hand, take-back sentence included, is not cut at
+                    // the default size (spec 6, step 4).
+                    double big = 88.8 * GB;
+                    string moved = Words.MovedByHand(big, big, big, big);
+                    int movedW = ui.Note.Width(moved), room = w.Views[0].StatusRoom(true);
+                    Check("v21_moved_message_fits_status_line_at_default_at_" + at, movedW <= room, movedW + " > " + room);
                 }
             }
         }

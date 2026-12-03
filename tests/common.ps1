@@ -1,4 +1,4 @@
-# Shared helpers for the PoolWatch tests (version 2.0 of the app). Dot-source this file.
+# Shared helpers for the PoolWatch tests (version 2.1 of the app). Dot-source this file.
 # Nothing here changes the system by itself. The exe under test is ..\PoolWatch.exe unless the
 # environment variable POOLWATCH_EXE names another one.
 
@@ -408,7 +408,8 @@ function Get-MemSnap([string]$Label) {
     $totalMB = (Get-CimInstance Win32_OperatingSystem).TotalVisibleMemorySize / 1024
     [pscustomobject]@{
         Label = $Label
-        InUseMB = [math]::Round($totalMB - $c['available mbytes'])
+        # As the app counts it since 2.1 (SPEC section 4): modified memory is not in use.
+        InUseMB = [math]::Round($totalMB - $c['available mbytes'] - $c['modified page list bytes'] / 1MB)
         AvailMB = [math]::Round($c['available mbytes'])
         ModifiedMB = [math]::Round($c['modified page list bytes'] / 1MB)
         PagedPoolMB = [math]::Round($c['pool paged bytes'] / 1MB)

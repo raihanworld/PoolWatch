@@ -14,7 +14,8 @@ namespace PoolWatch
     {
         public double Time;
         public double PagedBytes, PagedResidentBytes, NonPagedBytes;
-        public double AvailableBytes, InUseBytes, StandbyBytes, ModifiedBytes, FreeBytes, CachedBytes;
+        // Memory in use leaves out the modified list, as Task Manager does (spec 4, changed in 2.1).
+        public double AvailableBytes, InUseBytes, StandbyBytes, ModifiedBytes, FreeBytes, CachedBytes, FileCacheBytes;
         public double CommitBytes, CommitLimitBytes;
         public double CpuTotalPct, CpuKernelPct;
         public double ProcessStartsPerSec, TokensHeld;
@@ -237,7 +238,7 @@ namespace PoolWatch
 
         // SYSTEM_PERFORMANCE_INFORMATION offsets verified on the target build (spec 3.1).
         public const int OffAvailable = 0x2C, OffCommitted = 0x30, OffCommitLimit = 0x34,
-                         OffPagedPool = 0x70, OffNonPagedPool = 0x74, OffPagedResident = 0xA8;
+                         OffPagedPool = 0x70, OffNonPagedPool = 0x74, OffSystemCacheResident = 0xA4, OffPagedResident = 0xA8;
 
         public readonly long PageSize;
         public readonly long PhysicalTotalPages;
@@ -378,6 +379,17 @@ namespace PoolWatch
             return Marshal.ReadInt64(memBuf, offset);
         }
 
+        // Memory in use in pages (spec 4): total - available - modified, as Task Manager counts it;
+        // without a modified count (class 80 failed this sample, -1) the 2.0 formula. NaN without a
+        // total.
+        public static double InUsePages(long totalPages, long availPages, long modifiedPages)
+        {
+            if (totalPages <= 0 || availPages < 0) return double.NaN;
+            long used = totalPages - availPages;
+            if (modifiedPages >= 0) used -= modifiedPages;
+            return Math.Max(0, used);
+        }
+
         public void Sample()
         {
             Sample s = Current;
@@ -413,34 +425,37 @@ namespace PoolWatch
                 s.CommitBytes = s.CommitLimitBytes = s.PagedBytes = s.NonPagedBytes = double.NaN;
             }
             s.PagedResidentBytes = (perfOk && ResidentAvailable) ? U32(perfBuf, OffPagedResident) * page : double.NaN;
-            if (availPages >= 0)
-            {
-                s.AvailableBytes = availPages * page;
-                s.InUseBytes = PhysicalTotalPages > 0 ? (PhysicalTotalPages - availPages) * page : double.NaN;
-            }
-            else
-            {
-                s.AvailableBytes = s.InUseBytes = double.NaN;
-            }
+            s.FileCacheBytes = (perfOk && ResidentAvailable) ? U32(perfBuf, OffSystemCacheResident) * page : double.NaN;
 
-            // Class 80: memory lists.
+            // Class 80: memory lists. "Modified" is the modified list plus its no-write part, the
+            // counter "Modified Page List Bytes" (spec 3.2).
             MemListStatus = Native.NtQuerySystemInformation(Native.SystemMemoryListInformation, memBuf, MemListBufferSize, out ret);
             MemListLength = ret;
+            long modifiedPages = -1;
             if (MemListStatus == 0 && ret >= MemListMinimumLength)
             {
                 long zero = Marshal.ReadInt64(memBuf, 0);
                 long free = Marshal.ReadInt64(memBuf, 8);
-                long modified = Marshal.ReadInt64(memBuf, 16);
+                modifiedPages = Marshal.ReadInt64(memBuf, 16) + Marshal.ReadInt64(memBuf, 24);
                 long standby = 0;
                 for (int i = 0; i < 8; i++) standby += Marshal.ReadInt64(memBuf, 40 + i * 8);
                 s.StandbyBytes = standby * page;
-                s.ModifiedBytes = modified * page;
+                s.ModifiedBytes = modifiedPages * page;
                 s.FreeBytes = (zero + free) * page;
-                s.CachedBytes = (standby + modified) * page;
+                s.CachedBytes = (standby + modifiedPages) * page;
             }
             else
             {
                 s.StandbyBytes = s.ModifiedBytes = s.FreeBytes = s.CachedBytes = double.NaN;
+            }
+            if (availPages >= 0)
+            {
+                s.AvailableBytes = availPages * page;
+                s.InUseBytes = InUsePages(PhysicalTotalPages, availPages, modifiedPages) * page;
+            }
+            else
+            {
+                s.AvailableBytes = s.InUseBytes = double.NaN;
             }
 
             // Class 22: pool tags, for Toke and Proc here and for the table on request.

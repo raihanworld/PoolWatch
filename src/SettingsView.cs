@@ -23,9 +23,10 @@ namespace PoolWatch
         public static readonly string[] Notes =
         {
             "Paged pool is kernel memory that Windows may move to the pagefile. Non-paged pool always stays in RAM.",
-            "Move out of RAM empties every program's working set, the same action as RAMMap's Empty Working Sets. It frees RAM for a while; it does not shrink the pool. Only a restart frees leaked pool memory.",
+            "Memory in use is counted as Task Manager counts it. Memory waiting to be written to disk is not in it.",
+            "Move out of RAM empties every program's working set, the same action as RAMMap's Empty Working Sets. Programs take back the memory they use, usually within minutes, so it is not a way to free RAM for good. It does not shrink the pool: only a restart frees leaked pool memory.",
             "Tokens leaked per second compares the lowest token count of the last 10 seconds with the lowest a minute earlier, so programs starting and stopping do not count as a leak.",
-            "Version 2.0."
+            "Version 2.1."
         };
 
         public readonly Switch Workaround, SignIn, StartWin, OnTop;
@@ -36,7 +37,7 @@ namespace PoolWatch
         readonly int[] rowTop = new int[Rows];
         readonly int[] rowH = new int[Rows];
         readonly int[] headTop = new int[2];
-        readonly int[] noteTop = new int[4];
+        readonly int[] noteTop = new int[Notes.Length];
         static readonly string[] rowNames = { "Token-leak workaround", "Keep it on", "Start with Windows", "Update every", "Keep on top", "Appearance" };
         string sig = "";
 
@@ -162,6 +163,14 @@ namespace PoolWatch
             return Rich.Get(s, ui.Body, ui.P.Ink2, ui.Fig13, ui.P.Ink2).LineCount(w);
         }
 
+        static Rich FixRich(Ui ui, string line)
+        {
+            return Rich.Get(line, ui.Note, ui.P.Ink3, ui.FigNote, ui.P.Ink2);
+        }
+
+        // The widest line section 8 can produce, for the fit check.
+        public const string WidestFixLine = "Microsoft fixed this leak in Windows build 88888.10075 (KB5132057). This PC has 88888.88888.";
+
         int Mid(int r, int h)
         {
             return rowTop[r] + (rowH[r] - U.Hair - h) / 2;
@@ -233,7 +242,12 @@ namespace PoolWatch
             Color ink = ui.P.Ink, ink2 = ui.P.Ink2;
             bool all = p.Record != null;
             if (all || Dirty(clip, new Rectangle(left, headTop[0], contentRight - left, ui.Semi.LineHeight)))
-                p.Text("Token leak", ui.Semi, left, ui.Semi.Baseline(headTop[0]), ink);
+            {
+                int hb = ui.Semi.Baseline(headTop[0]);
+                int hw = p.Text("Token leak", ui.Semi, left, hb, ink);
+                // Microsoft's fix (section 8): one line on the heading's line, so it takes no height.
+                if (!string.IsNullOrEmpty(app.FixLine)) p.Mixed(FixRich(ui, app.FixLine), left + hw + Px(12), hb);
+            }
             if (all || Dirty(clip, new Rectangle(left, headTop[1], contentRight - left, ui.Semi.LineHeight)))
                 p.Text("Window", ui.Semi, left, ui.Semi.Baseline(headTop[1]), ink);
             string[] help = { WorkText(), HelpSignIn, HelpStart, HelpInterval, HelpOnTop, HelpTheme };
@@ -262,6 +276,8 @@ namespace PoolWatch
             Control[] row = { Workaround, SignIn, StartWin, Interval, OnTop, Theme };
             foreach (Control c in row) if (c.Left < helpRight) bad += c.Text + " crowds its help text; ";
             if (notesShown > 0 && noteTop[notesShown - 1] + Lines(ui, Notes[notesShown - 1], NoteWidth(ui)) * ui.Body.LineHeight > StatusTop) bad += "notes run into the status line; ";
+            int fixRight = left + ui.Semi.Width("Token leak") + Px(12) + FixRich(ui, WidestFixLine).Width();
+            if (fixRight > contentRight) bad += "the line about Microsoft's fix runs past the content (" + fixRight + " > " + contentRight + "); ";
             return bad;
         }
 

@@ -16,6 +16,9 @@ namespace PoolWatch
         public readonly GraphsView Graphs;
         public readonly PushButton GutterMove;       // outlined, when the bill pane is hidden
         public readonly PushButton BillMove;         // primary
+        // While a move by hand asks first (spec 6): "Move anyway" in the pressed button's style
+        // and place, and "Cancel" 8 px to its right.
+        public readonly PushButton GutterAsk, BillAsk, AskCancel;
         public readonly LinkButton CopyLink, ScheduleLink, TagsLink, WorkaroundLink;
 
         readonly Rectangle[] strip = new Rectangle[Count];
@@ -26,10 +29,11 @@ namespace PoolWatch
 
         // Bill pane geometry (absolute y positions), computed by Arrange.
         int bx, bw, yTitle, yHero, ySentence, sentenceLines, yLedger, ledgerRowH, yMeterLabel, yMeter, yButton, yLine1, yLine2, yLine3;
-        int yTagsHead, tagRows, tagRowH, yTagsLink, yLeakHead, yLeakLedger, yWork;
-        bool tagsShown, leakShown;
+        int yParts, partsRowH, yTagsHead, tagRows, tagRowH, yTagsLink, yLeakHead, yLeakLedger, yWork, fixLines;
+        bool partsShown, tagsShown, leakShown;
+        Rectangle gutterButton, billButton;
         string sigTop = "", sigRuns = "", sigTags = "", sigLeak = "";
-        readonly string[] gutterSig = new string[StripsView.Count * 4];
+        readonly string[] gutterSig = new string[StripsView.Count * Lines];
         double meterShare = -1, meterFrom = -1;
         readonly object meterKey = new object();
 
@@ -39,6 +43,9 @@ namespace PoolWatch
             Graphs.HoverChanged += delegate { Invalidate(gutterCol); };
             GutterMove = new PushButton(app.Skin, "Move out of RAM", false);
             BillMove = new PushButton(app.Skin, "Move out of RAM", true);
+            GutterAsk = new PushButton(app.Skin, "Move anyway", false);
+            BillAsk = new PushButton(app.Skin, "Move anyway", true);
+            AskCancel = new PushButton(app.Skin, "Cancel", false);
             CopyLink = new LinkButton(app.Skin, "Copy readings");
             ScheduleLink = new LinkButton(app.Skin, "Change the schedule");
             TagsLink = new LinkButton(app.Skin, "All pool tags");
@@ -46,14 +53,26 @@ namespace PoolWatch
             // Tab order (5.13): the plots, then the bill pane's controls from top to bottom.
             Controls.Add(Graphs);
             Controls.Add(GutterMove);
+            Controls.Add(GutterAsk);
             Controls.Add(CopyLink);
             Controls.Add(BillMove);
+            Controls.Add(BillAsk);
+            Controls.Add(AskCancel);
             Controls.Add(ScheduleLink);
             Controls.Add(TagsLink);
             Controls.Add(WorkaroundLink);
         }
 
         public bool BillVisible { get { return billVisible; } }
+
+        // The bill pane's Memory in use part is laid out (MainForm refreshes it only then).
+        public bool PartsShown { get { return billVisible && partsShown; } }
+
+        bool AskingHere { get { return app.AskView == 0; } }
+
+        bool AskInGutter { get { return AskingHere && !app.AskInBill && !billVisible; } }
+
+        bool AskInBill { get { return AskingHere && app.AskInBill && billVisible; } }
 
         protected override int StatusRight { get { return contentRight; } }
 
@@ -91,13 +110,14 @@ namespace PoolWatch
             Graphs.Configure(strip, plot);
 
             // The outlined button sits in the paged pool gutter, 6 px below its last note.
-            GutterMove.Back = ui.P.Surface;
+            GutterMove.Back = GutterAsk.Back = BillAsk.Back = AskCancel.Back = ui.P.Surface;
             Size gb = GutterMove.Preferred(ui);
             int gy = NoteTop(ui, StripsView.Paged, 1) + ui.Note.LineHeight + ui.Px(6);
             gy = Math.Min(gy, strip[StripsView.Paged].Bottom - gb.Height - ui.Px(6));
-            Place(GutterMove, new Rectangle(left, gy, gb.Width, gb.Height), !billVisible);
+            gutterButton = billVisible ? Rectangle.Empty : new Rectangle(left, gy, gb.Width, gb.Height);
 
             ArrangeBill(ui);
+            PlaceMoveButtons(ui);
             ResetBillSignatures();
             Invalidate(true);
         }
@@ -107,11 +127,11 @@ namespace PoolWatch
             if (!billVisible)
             {
                 Place(CopyLink, Rectangle.Empty, false);
-                Place(BillMove, Rectangle.Empty, false);
+                billButton = Rectangle.Empty;
                 Place(ScheduleLink, Rectangle.Empty, false);
                 Place(TagsLink, Rectangle.Empty, false);
                 Place(WorkaroundLink, Rectangle.Empty, false);
-                tagsShown = leakShown = false;
+                partsShown = tagsShown = leakShown = false;
                 tagRows = 0;
                 return;
             }
@@ -142,21 +162,27 @@ namespace PoolWatch
             yButton = y;
             BillMove.Back = ui.P.Surface;
             Size mb = BillMove.PreferredWithRing(ui);
-            Place(BillMove, new Rectangle(bx, yButton, mb.Width, mb.Height), true);
+            billButton = new Rectangle(bx, yButton, mb.Width, mb.Height);
             y += mb.Height + ui.Px(8);
             yLine1 = y;
             yLine2 = yLine1 + ui.Note.LineHeight + ui.Px(4);
             yLine3 = yLine2 + ui.Note.LineHeight + ui.Px(4);
             y = yLine3 + ui.Note.LineHeight;
-            PlaceScheduleLink(ui);
 
+            // Part 7: where memory in use goes, shown only whole; the parts after it need it shown.
             int bottomLimit = Height - ui.Px(28);
+            partsRowH = ui.Body.LineHeight + 2 * ui.Px(5);
+            yParts = y + ui.Px(26);
+            int partsEnd = PartsRowsTop + MemoryParts.RowCount * partsRowH + (MemoryParts.RowCount - 1) * ui.Hair;
+            partsShown = partsEnd <= bottomLimit;
+            if (partsShown) y = partsEnd;
+
             tagRowH = ui.Px(6) + ui.Body.LineHeight + ui.Note.LineHeight + ui.Px(5) + ui.Px(4) + ui.Px(6) + ui.Hair;
             yTagsHead = y + ui.Px(26);
             int rowsTop = yTagsHead + ui.Semi.LineHeight;
             int linkH = ui.Px(6) + ui.Body.LineHeight;
             int fit = (bottomLimit - rowsTop - linkH) / tagRowH;
-            tagRows = Math.Max(0, Math.Min(6, fit));
+            tagRows = partsShown ? Math.Max(0, Math.Min(6, fit)) : 0;
             tagsShown = tagRows >= 2;
             if (tagsShown)
             {
@@ -172,7 +198,8 @@ namespace PoolWatch
             yLeakLedger = yLeakHead + ui.Semi.LineHeight;
             int leakRowH = ui.Body.LineHeight + 2 * ui.Px(9);
             yWork = yLeakLedger + 3 * leakRowH + 2 * ui.Hair + ui.Px(8);
-            leakShown = tagsShown && tagRows == 6 && yWork + ui.Note.LineHeight <= bottomLimit;
+            fixLines = string.IsNullOrEmpty(app.FixLine) ? 0 : Math.Min(2, FixRich(ui).LineCount(bw));
+            leakShown = tagsShown && tagRows == 6 && LeakBottom <= bottomLimit;
             if (leakShown)
             {
                 WorkaroundLink.FaceOverride = ui.Note;
@@ -182,6 +209,24 @@ namespace PoolWatch
                 Place(WorkaroundLink, new Rectangle(wx, yWork, wl.Width, wl.Height), true);
             }
             else Place(WorkaroundLink, Rectangle.Empty, false);
+        }
+
+        // The move buttons, or while a move by hand asks first (spec 6) "Move anyway" and "Cancel"
+        // in their place; the schedule link gives way to the question in the bill pane.
+        void PlaceMoveButtons(Ui ui)
+        {
+            bool askGutter = AskInGutter, askBill = AskInBill;
+            Place(GutterMove, gutterButton, !billVisible && !askGutter);
+            Place(BillMove, billButton, billVisible && !askBill);
+            Size ga = GutterAsk.Preferred(ui), ba = BillAsk.Preferred(ui), ca = AskCancel.Preferred(ui);
+            Place(GutterAsk, new Rectangle(gutterButton.Left, gutterButton.Top, ga.Width, gutterButton.Height), askGutter);
+            Place(BillAsk, new Rectangle(billButton.Left, billButton.Top, ba.Width, billButton.Height), askBill);
+            Rectangle cancel = Rectangle.Empty;
+            if (askGutter) cancel = new Rectangle(gutterButton.Left + ga.Width + Px(8), gutterButton.Top, ca.Width, gutterButton.Height);
+            if (askBill) cancel = new Rectangle(billButton.Left + ba.Width + Px(8), billButton.Top, ca.Width, billButton.Height);
+            Place(AskCancel, cancel, askGutter || askBill);
+            if (askBill) Place(ScheduleLink, Rectangle.Empty, false);
+            else PlaceScheduleLink(ui);
         }
 
         // "Change the schedule" follows the schedule line when it fits there, else takes the next line.
@@ -200,6 +245,26 @@ namespace PoolWatch
                 lineY = hasLast ? yLine3 : yLine2;
             }
             Place(ScheduleLink, new Rectangle(x, lineY, sl.Width, sl.Height), true);
+        }
+
+        // The question of a move by hand that asks first, in the bill pane (5.7, part 6).
+        Rich AskRich(Ui ui, string text)
+        {
+            return Rich.Get(text, ui.Body, ui.P.Ink, ui.Fig14, ui.P.Ink);
+        }
+
+        Rich FixRich(Ui ui)
+        {
+            return Rich.Get(app.FixLine, ui.Note, ui.P.Ink3, ui.FigNote, ui.P.Ink2);
+        }
+
+        int PartsRowsTop { get { return yParts + U.Semi.LineHeight; } }
+
+        int PartsRowTop(int r) { return PartsRowsTop + r * (partsRowH + U.Hair); }
+
+        int LeakBottom
+        {
+            get { return yWork + U.Note.LineHeight + (fixLines > 0 ? U.Px(4) + fixLines * U.Note.LineHeight : 0); }
         }
 
         Rich Sentence(Ui ui, string amount)
@@ -252,7 +317,7 @@ namespace PoolWatch
                 return;
             }
             stale = false;
-            PlaceScheduleLink(ui);
+            PlaceMoveButtons(ui);
             // Each part repaints only if one of its strings changed.
             if (billVisible) BillTick();
         }
@@ -284,14 +349,15 @@ namespace PoolWatch
         }
 
         // Compares each part's painted strings with the last paint's and invalidates only what changed.
-        readonly string[] sigLedger = new string[4], sigTagRow = new string[6];
-        string sigHero = "", sigSentence = "", sigMeter = "";
+        readonly string[] sigLedger = new string[4], sigTagRow = new string[6], sigPartRow = new string[MemoryParts.RowCount];
+        string sigHero = "", sigSentence = "", sigMeter = "", sigPartsHead = "";
 
         void ResetBillSignatures()
         {
-            sigTop = sigRuns = sigTags = sigLeak = sigHero = sigSentence = sigMeter = "";
+            sigTop = sigRuns = sigTags = sigLeak = sigHero = sigSentence = sigMeter = sigPartsHead = "";
             for (int k = 0; k < sigLedger.Length; k++) sigLedger[k] = null;
             for (int k = 0; k < sigTagRow.Length; k++) sigTagRow[k] = null;
+            for (int k = 0; k < sigPartRow.Length; k++) sigPartRow[k] = null;
         }
 
         void Part(ref string sig, string now, Rectangle r)
@@ -316,7 +382,14 @@ namespace PoolWatch
             string meter = PagedInRamPercent(paged, res);
             if (meter != sigMeter) UpdateMeter();
             Part(ref sigMeter, meter, PartMeter);
-            Part(ref sigRuns, ScheduleText() + "|" + LastRunText(), PartRuns);
+            Part(ref sigRuns, AskInBill ? app.AskText : ScheduleText() + "|" + LastRunText(), PartRuns);
+            if (partsShown)
+            {
+                MemoryParts mp = app.Parts;
+                Part(ref sigPartsHead, Fmt.Bytes(mp.InUse), PartPartsHead);
+                for (int r = 0; r < MemoryParts.RowCount; r++)
+                    Part(ref sigPartRow[r], mp.Label(r) + "|" + Fmt.Bytes(mp.Amounts[r]) + "|" + PartShare(mp, r), PartsRowRect(r));
+            }
             if (tagsShown)
             {
                 long first = app.RowCount > 0 ? Math.Max(1, app.Rows[0].Bytes) : 1;
@@ -432,9 +505,17 @@ namespace PoolWatch
 
         int KeyIndent { get { return Px(16); } }
 
-        // A gutter has four lines: the name (with the token leak's mark), the readout, and two notes.
-        // Each is repainted only when its own strings change.
-        public const int Lines = 4;
+        // A gutter has five lines: the name (with the token leak's mark), the readout, and three
+        // notes. Each is repainted only when its own strings change.
+        public const int Lines = 5;
+
+        // The Memory in use strip's third note shows from this much modified memory (5.7).
+        public const double ModifiedNoteFrom = 1024.0 * 1024.0 * 1024.0;
+
+        static string ModifiedNote(double modified)
+        {
+            return !double.IsNaN(modified) && modified >= ModifiedNoteFrom ? Words.Modified(modified) : "";
+        }
 
         Rectangle LineRect(Ui ui, int i, int line)
         {
@@ -492,6 +573,7 @@ namespace PoolWatch
                 case StripsView.Memory * Lines + 1: return Fmt.Bytes(V(History.SInUse, idx));
                 case StripsView.Memory * Lines + 2: return Fmt.Bytes(V(History.SAvail, idx));
                 case StripsView.Memory * Lines + 3: return Fmt.Bytes(V(History.SCached, idx));
+                case StripsView.Memory * Lines + 4: return ModifiedNote(V(History.SModified, idx));
                 case StripsView.Commit * Lines + 1: return Fmt.Bytes(V(History.SCommit, idx)) + Fmt.Bytes(V(History.SCommitLimit, idx));
                 case StripsView.Cpu * Lines + 1: return Fmt.Percent(V(History.SCpu, idx));
                 case StripsView.Cpu * Lines + 2: return Fmt.Percent(V(History.SCpuKernel, idx));
@@ -590,6 +672,11 @@ namespace PoolWatch
                     }
                     if (on[2] && NoteFits(ui, i, 1)) Note(p, ui, Fmt.Bytes(V(History.SAvail, idx)) + " available", x, NoteBase(ui, i, 1), maxW);
                     if (on[3] && NoteFits(ui, i, 2)) Note(p, ui, Fmt.Bytes(V(History.SCached, idx)) + " cached", x, NoteBase(ui, i, 2), maxW);
+                    if (on[4] && NoteFits(ui, i, 3))
+                    {
+                        string modified = ModifiedNote(V(History.SModified, idx));
+                        if (modified.Length > 0) Note(p, ui, modified, x, NoteBase(ui, i, 3), maxW);
+                    }
                     break;
                 }
                 case StripsView.Commit:
@@ -665,9 +752,11 @@ namespace PoolWatch
         Rectangle LedgerRow(int r) { int y = yLedger + r * (ledgerRowH + U.Hair); return BillBand(y, y + ledgerRowH + 3 * U.Hair); }
         Rectangle PartMeter { get { return BillBand(yMeterLabel, yMeter + Px(6)); } }
         Rectangle PartRuns { get { return BillBand(yLine1, yLine3 + U.Note.LineHeight); } }
+        Rectangle PartPartsHead { get { return partsShown ? BillBand(yParts, yParts + U.Semi.LineHeight) : Rectangle.Empty; } }
+        Rectangle PartsRowRect(int r) { int y = PartsRowTop(r); return BillBand(y, y + partsRowH); }
         Rectangle PartTagsHead { get { return tagsShown ? BillBand(yTagsHead, yTagsHead + U.Semi.LineHeight) : Rectangle.Empty; } }
         Rectangle TagRowRect(int r) { int y = yTagsHead + U.Semi.LineHeight + r * tagRowH; return BillBand(y, y + tagRowH); }
-        Rectangle PartLeak { get { return leakShown ? BillBand(yLeakHead, yWork + U.Note.LineHeight) : Rectangle.Empty; } }
+        Rectangle PartLeak { get { return leakShown ? BillBand(yLeakHead, LeakBottom) : Rectangle.Empty; } }
 
         // For the timing harness: the parts as one rectangle (kept for its reflection).
         Rectangle PartTop { get { return BillBand(0, yButton); } }
@@ -700,6 +789,11 @@ namespace PoolWatch
                 double share = meterShare < 0 ? 0 : meterShare;
                 int fw = (int)Math.Round(m.Width * share);
                 if (fw > 0) Ui.FillRound(g, ui.MeterFill, new RectangleF(m.X, m.Y, fw, m.Height), Px(3));
+            }
+            if (partsShown)
+            {
+                for (int r = 1; r < MemoryParts.RowCount; r++)
+                    if (Dirty(clip, PartsRowRect(r))) g.FillRectangle(ui.Rule, bx, PartsRowTop(r) - hair, bw, hair);
             }
             if (tagsShown)
             {
@@ -765,10 +859,15 @@ namespace PoolWatch
                 p.Mixed(Rich.Get("Paged pool in RAM " + PagedInRamPercent(paged, res), ui.Body, ink2, ui.Fig14, ink), bx, ui.Body.Baseline(yMeterLabel));
             if (all || Dirty(clip, PartRuns))
             {
-                bool hasLast = app.LastRun != null;
-                if (hasLast) NoteLine(p, ui, LastRunText(), bx, yLine1, bw);
-                NoteLine(p, ui, ScheduleText(), bx, hasLast ? yLine2 : yLine1, bw);
+                if (AskInBill) p.Paragraph(AskRich(ui, app.AskText), bx, yLine1, bw, ui.Body.LineHeight, 3);
+                else
+                {
+                    bool hasLast = app.LastRun != null;
+                    if (hasLast) NoteLine(p, ui, LastRunText(), bx, yLine1, bw);
+                    NoteLine(p, ui, ScheduleText(), bx, hasLast ? yLine2 : yLine1, bw);
+                }
             }
+            if (partsShown) PartsText(p, ui, clip, all);
             if (tagsShown)
             {
                 if (all || Dirty(clip, PartTagsHead)) p.Text("Largest pool tags", ui.Semi, bx, ui.Semi.Baseline(yTagsHead), ink);
@@ -800,7 +899,38 @@ namespace PoolWatch
                     p.Mixed(rv, right - rv.Width(), b);
                 }
                 p.Text(WorkText(), ui.Note, bx, ui.Note.Baseline(yWork), ink3);
+                if (fixLines > 0) p.Paragraph(FixRich(ui), bx, yWork + ui.Note.LineHeight + Px(4), bw, ui.Note.LineHeight, fixLines);
             }
+        }
+
+        // Part 7: a heading with memory in use at its last refresh, then eight compact ledger rows.
+        void PartsText(Painter p, Ui ui, Rectangle clip, bool all)
+        {
+            MemoryParts mp = app.Parts;
+            int right = bx + bw;
+            Color ink = ui.P.Ink, ink3 = ui.P.Ink3;
+            if (all || Dirty(clip, PartPartsHead))
+            {
+                int hb = ui.Semi.Baseline(yParts);
+                p.Text("Memory in use", ui.Semi, bx, hb, ink);
+                p.TextRight(Fmt.Bytes(mp.InUse), ui.Fig14, right, hb, ink);
+            }
+            int shareRight = right - Px(96);
+            int labelW = shareRight - ui.Fig12.Width("100%") - Px(12) - bx;
+            for (int r = 0; r < MemoryParts.RowCount; r++)
+            {
+                if (!all && !Dirty(clip, PartsRowRect(r))) continue;
+                int b = ui.Body.BaselineIn(PartsRowTop(r), partsRowH);
+                p.TextFit(mp.Label(r), ui.Body, bx, b, labelW, ink);
+                p.TextRight(PartShare(mp, r), ui.Fig12, shareRight, b, ink3);
+                p.TextRight(Fmt.Bytes(mp.Amounts[r]), ui.Fig14, right, b, ink);
+            }
+        }
+
+        static string PartShare(MemoryParts mp, int r)
+        {
+            double a = mp.Amounts[r];
+            return mp.InUse > 0 && !double.IsNaN(a) ? Fmt.Percent(a / mp.InUse * 100) : Fmt.Dash;
         }
 
         // Kernel pool in RAM (spec 4): the paged pool's part in RAM plus all of the non-paged pool.
@@ -859,10 +989,13 @@ namespace PoolWatch
             Rich held = Rich.Get("88,888,888 tokens held", ui.Note, ui.P.Ink3, ui.FigNote, ui.P.Ink2);
             int widestWord = 0;
             for (int l = 0; l <= StartingUpLevel; l++) widestWord = Math.Max(widestWord, ui.Note.Width(MarkWord(l)));
+            Rich modified = Rich.Get(Words.Modified(88.8 * ModifiedNoteFrom), ui.Note, ui.P.Ink3, ui.FigNote, ui.P.Ink2);
             int[] w = { ui.ReadoutBig.Width("88.8 GB"), ui.Semi.Width("Token leak") + Px(10) + Px(12) + Px(5) + widestWord,
                         KeyIndent + ui.Readout.Width("88.8") + Px(6) + ui.Body.Width("per second"), KeyIndent + starts.Width(), held.Width(),
-                        ui.Readout.Width("88.8 GB") + Px(6) + ui.Body.Width("of 88.8 GB"), GutterMove.Preferred(ui).Width };
-            string[] what = { "paged readout", "token name and mark", "token readout", "process starts", "tokens held", "memory readout", "button" };
+                        ui.Readout.Width("88.8 GB") + Px(6) + ui.Body.Width("of 88.8 GB"), GutterMove.Preferred(ui).Width, modified.Width(),
+                        GutterAsk.Preferred(ui).Width + Px(8) + AskCancel.Preferred(ui).Width };
+            string[] what = { "paged readout", "token name and mark", "token readout", "process starts", "tokens held", "memory readout", "button",
+                              "modified note", "move anyway and cancel" };
             for (int k = 0; k < w.Length; k++) if (w[k] > g) bad += what[k] + " " + w[k] + ">" + g + "; ";
             if (ui.Axis11.Width("88.8 GB") > Px(ScaleWidth)) bad += "scale text; ";
             for (int i = 1; i < Count; i++) if (strip[i].Height < Px(72)) bad += "strip " + i + " is " + strip[i].Height + " high; ";
@@ -870,12 +1003,27 @@ namespace PoolWatch
             if (!billVisible && GutterMove.Bottom > strip[StripsView.Paged].Bottom) bad += "gutter button below its strip; ";
             if (billVisible && yLine3 + ui.Note.LineHeight > Height - Px(28)) bad += "bill parts 1 to 6 do not fit; ";
             if (billVisible && tagsShown && yTagsLink + ui.Body.LineHeight > Height - Px(28)) bad += "tag rows do not fit; ";
+            if (billVisible && leakShown && LeakBottom > Height - Px(28)) bad += "token leak part does not fit; ";
+            // The question (spec 6) with the widest amount: three lines at most in the bill pane, in
+            // the room of the three note lines; one status line in the strips pane.
+            string question = Words.AskLittleInRam(888.8 * 1024 * 1024);
+            if (billVisible)
+            {
+                int lines = AskRich(ui, question).LineCount(bw);
+                if (lines > 3 || lines * ui.Body.LineHeight > yLine3 + ui.Note.LineHeight - yLine1) bad += "the question takes " + lines + " lines; ";
+                if (BillAsk.Preferred(ui).Width + Px(8) + AskCancel.Preferred(ui).Width > bw) bad += "move anyway and cancel in the bill pane; ";
+            }
+            else
+            {
+                int room = StatusRoom(false);
+                if (ui.Note.Width(question) > room) bad += "the question does not fit the status line (" + ui.Note.Width(question) + " > " + room + "); ";
+            }
             return bad;
         }
 
         public override string LayoutSignature()
         {
-            return base.LayoutSignature() + " " + Graphs.LayoutSignature() + " bill " + bill + " tags " + tagRows + " leak " + leakShown;
+            return base.LayoutSignature() + " " + Graphs.LayoutSignature() + " bill " + bill + " parts " + partsShown + " tags " + tagRows + " leak " + leakShown;
         }
     }
 }

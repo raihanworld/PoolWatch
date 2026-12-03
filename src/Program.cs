@@ -311,6 +311,17 @@ namespace PoolWatch
                 uint flt;
                 Line(sb, "flt_live_ms", Flt.TryGet(out flt) ? flt.ToString(CultureInfo.InvariantCulture) : "");
                 Line(sb, "resident_available", s.ResidentAvailable ? "True" : "False");
+                Line(sb, "file_cache_bytes", Fmt.Inv(c.FileCacheBytes, "0"));
+                using (ProgramMemory pm = new ProgramMemory())
+                {
+                    bool ok = pm.Refresh();
+                    Line(sb, "programs_private_bytes", ok ? pm.PrivateTotal.ToString(CultureInfo.InvariantCulture) : "");
+                    Line(sb, "programs_status", "0x" + pm.Status.ToString("X8", CultureInfo.InvariantCulture));
+                }
+                int build, ubr;
+                WindowsFix.Read(out build, out ubr);
+                Line(sb, "windows_build", build >= 0 && ubr >= 0 ? build.ToString(CultureInfo.InvariantCulture) + "." + ubr.ToString(CultureInfo.InvariantCulture) : "");
+                Line(sb, "windows_fix", WindowsFix.Word(build, ubr));
                 Line(sb, "tag_count", s.TagStatus == 0 ? s.TagEntryCount.ToString(CultureInfo.InvariantCulture) : "");
                 int n = s.TagStatus == 0 ? s.TagEntryCount : 0;
                 for (int i = 0; i < n; i++)

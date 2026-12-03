@@ -1,8 +1,11 @@
 # PoolWatch specification
 
-Version 2.0. Sections 5 to 10 were rewritten on 2026-11-28 for two goals: the look described in
+Version 2.1. Sections 5 to 10 were rewritten on 2026-11-28 for two goals: the look described in
 section 5.1, and moving memory out of RAM automatically, every hour or on a schedule the owner
-sets, with no prompts. "The owner" throughout is the person whose PC PoolWatch runs on.
+sets, with no prompts. Version 2.1 (2026-12-03) counts memory in use as Task Manager does, shows
+where it goes, asks before a move by hand that would gain little, and shows whether Windows
+already has Microsoft's fix for the token leak (section 13 says why). "The owner" throughout is
+the person whose PC PoolWatch runs on.
 
 PoolWatch is a small Windows desktop monitor for one PC owner. It graphs kernel pool memory,
 system memory and CPU in real time, shows which pool tags are largest and growing, and offers
@@ -14,8 +17,9 @@ schtasks.exe or any other program. It reads the same kernel data those tools rea
 it talks to Windows Task Scheduler through its COM interface.
 
 Everything in section 3 was measured on the reference PC on 2026-11-28 and checked against
-poolmon and RAMMap. Treat those facts as given: change an offset or a Task Scheduler fact only
-after a new measurement, never from memory.
+poolmon and RAMMap; what 2.1 added (marked 2026-12-03) was measured against the performance
+counters and `Get-Process`. Treat those facts as given: change an offset or a Task Scheduler
+fact only after a new measurement, never from memory.
 
 ## 1. Platform and build
 
@@ -31,7 +35,7 @@ after a new measurement, never from memory.
 - UI toolkit: Windows Forms with custom painting (System.Drawing and GDI). No NuGet packages.
 - Output: one file, `PoolWatch.exe` in the project folder, `/target:winexe /platform:x64
   /optimize+`. No app.config, no extra DLLs. The exe must run from any folder.
-  Assembly version 2.0.0.0.
+  Assembly version 2.1.0.0.
 - `build.ps1` builds it: generate `app.ico`, embed `app.manifest`, compile all `src\*.cs`.
   If PoolWatch is running, the script runs `PoolWatch.exe --quit`, waits up to 5 s, and if it is
   still running stops with a clear message. It must never force-kill a process and must never
@@ -71,6 +75,7 @@ All fields below are 32-bit unsigned page counts unless noted. Page size is 4096
 | 0x34 | CommitLimit | GetPerformanceInfo.CommitLimit (exact) |
 | 0x70 | PagedPoolPages | GetPerformanceInfo.KernelPaged (exact) |
 | 0x74 | NonPagedPoolPages | GetPerformanceInfo.KernelNonpaged (exact) |
+| 0xA4 | ResidentSystemCachePage | counter "System Cache Resident Bytes" (2026-12-03: 1,923 MB here, 1,921 MB there) |
 | 0xA8 | ResidentPagedPoolPage | counter "Pool Paged Resident Bytes" |
 
 Cost: under 1 microsecond per call.
@@ -83,6 +88,10 @@ than 2%, mark "paged pool in RAM" unavailable and take the other values from `Ge
 Returns 0xB0 bytes of 64-bit page counts: ZeroPageCount @0, FreePageCount @8, ModifiedPageCount
 @16, ModifiedNoWritePageCount @24, BadPageCount @32, PageCountByPriority[8] @40 (standby = their
 sum), RepurposedPagesByPriority[8] @104, ModifiedPageCountPageFile @168.
+
+"Modified" in PoolWatch is ModifiedPageCount + ModifiedNoWritePageCount: that sum is the counter
+"Modified Page List Bytes" (2026-12-03, eight counter readings each taken between two class 80
+calls: equal within 0.1 MB, while ModifiedPageCount alone was always 0.2 MB short).
 
 ### 3.3 Class 22, SystemPoolTagInformation
 
@@ -114,6 +123,9 @@ process start adds one to NonPagedAllocs).
   from a process started by Task Scheduler in the owner's session: it returned 5 while a video
   played in a browser window that was not full screen.
 - Animations wanted: `SystemParametersInfoW(0x1042 SPI_GETCLIENTAREAANIMATION, 0, out bool, 0)`.
+- Windows build: `HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion`, values `CurrentBuild`
+  (a string, `26200` on the reference PC) and `UBR` (a DWORD, `8655` there on 2026-12-03). Read
+  once at start, without write access. Section 8 says what they decide.
 
 ### 3.5 Task Scheduler (verified 2026-11-28, unelevated, on a throwaway task)
 
@@ -135,6 +147,32 @@ Through COM: `Schedule.Service` → `Connect()` → `GetFolder("\\")`.
 | Do not | Do not pass an `sddl` to `RegisterTask` (it was ignored on update) and never call `SetSecurityDescriptor`: called unelevated it returned "access denied" and still rewrote the task file's permissions. |
 | Priority | `<Priority>6</Priority>` gives the started process normal priority. |
 
+### 3.6 Class 5, SystemProcessInformation (verified 2026-12-03)
+
+Used only for the bill pane's `Memory in use` part (5.7), at most every 10 s. Buffer: start at
+1 MB; on status 0xC0000004 grow to the returned length plus 64 KB and retry; keep the buffer
+between calls. On the reference PC, with 576 processes, a call returned 1.24 MB (each entry is
+followed by its threads).
+
+Entries are chained: each starts with a 32-bit `NextEntryOffset` (0 on the last). x64 offsets in
+an entry:
+
+| Offset | Field | Verified against |
+|---|---|---|
+| 0x00 | NextEntryOffset (uint) | the walk ends on 0 after 576 entries; `Get-Process` a moment later still listed 566 of their ids |
+| 0x08 | WorkingSetPrivateSize (bytes, 64-bit) | sum over all entries 24,930 MB; counter "\Process(_Total)\Working Set - Private" 25,044 MB a moment later |
+| 0x38 | ImageName: Length in bytes (ushort); the buffer pointer is at 0x40 | `Get-Process` names, all 566 matched (with `.exe` removed); empty for the idle process |
+| 0x50 | UniqueProcessId (pointer-sized) | `Get-Process` ids |
+| 0x90 | WorkingSetSize (bytes, pointer-sized) | `Get-Process` WorkingSet64: 565 of 566 within 8 MB |
+
+The idle process (id 0) is skipped. `Memory Compression` and `vmmemWSL` are ordinary entries
+(2,344 MB and 5,869 MB of private working set on the reference PC that day).
+
+Cost: 3.5 to 6.7 ms of CPU per call, nearly all of it in the kernel (the app's own refresh,
+four runs of 200 calls with about 560 processes; the walk and the grouping take about 0.2 ms
+of it, with no garbage collection). That is why it runs only every 10 s and only while the part
+shows (section 11).
+
 ## 4. Sampling and derived values
 
 One UI-thread timer. Each tick takes one sample:
@@ -143,9 +181,11 @@ One UI-thread timer. Each tick takes one sample:
 |---|---|
 | CPU total % | 100 × (1 − Δidle ÷ (Δkernel + Δuser)) |
 | CPU kernel % | 100 × (Δkernel − Δidle) ÷ (Δkernel + Δuser) |
-| Memory in use | (PhysicalTotal − AvailablePages) × page. Same as Task Manager's "In use". |
+| Memory in use | (PhysicalTotal − AvailablePages − modified) × page when the class 80 call of the same sample succeeded; otherwise (PhysicalTotal − AvailablePages) × page. The first is Task Manager's "In use". |
 | Available | AvailablePages × page |
+| Modified | (ModifiedPageCount + ModifiedNoWritePageCount) × page (3.2): memory waiting to be written to disk |
 | Cached | (standby + modified) × page |
+| File cache | ResidentSystemCachePage × page (3.1) |
 | Commit, commit limit | CommittedPages, CommitLimit × page |
 | Paged pool | PagedPoolPages × page |
 | Paged pool in RAM | ResidentPagedPoolPage × page |
@@ -157,6 +197,18 @@ One UI-thread timer. Each tick takes one sample:
 | Tokens leaked per second | see "Token leak rate" below |
 
 Use a Stopwatch for elapsed time; never assume the tick interval.
+
+**Why memory in use leaves out modified memory** (changed in 2.1). Until 2.0 memory in use was
+PhysicalTotal − AvailablePages, which counts the modified list as in use. Task Manager does not:
+its In use, Modified, Standby and Free add up to the total. Right after a move out of RAM the
+modified list holds what was just pushed out of the working sets until it is written to disk,
+so 2.0 showed far more in use than Task Manager. Measured 2026-12-03 after a move at 40 GB in
+use: PoolWatch said 41,563 MB → 32,812 MB while Task Manager showed about 20 GB; four minutes
+later Task Manager read In use 29,050 MB, Modified 197 MB, Standby 33,769 MB, Free 17 MB of
+63,032 MB. Every reading of memory in use (the window, `--trim`, `--task`, the run log, the
+helper log, `--dump`) comes from this one definition. Samples taken before 2.1 are not
+converted: the history is kept in memory only, and run log entries keep the numbers they were
+written with.
 
 **Token leak rate.** The token count is leaked tokens plus tokens in live use, and the live part
 jumps up by tens whenever programs start. Measured on the reference PC over 150 quiet seconds (true
@@ -401,7 +453,7 @@ is hidden, disabled for Tab, and not just painted over.
 | ... four more strips: Token leak, Memory in use, Commit, CPU          | [=======-----------]|
 |----------------------------------------------------------------------| [Move out of RAM]   |
 |                            5 min     4       3       2       1    now | Last run ...        |
-| 14:05 status line                                                     | Largest pool tags   |
+| 14:05 status line                                                     | Memory in use  29 GB|
 +----------------------------------------------------------------------+---------------------+
 ```
 
@@ -466,7 +518,7 @@ Gutter of each strip, from 6 px below the strip's top edge:
 | Paged pool | `11.4 GB` | area key, `1.96 GB in RAM` |
 | Non-paged pool | `5.76 GB` | `always in RAM` |
 | Token leak | series-2 line key, `0.2` then `per second` | series-1 line key, `1.0 process starts per second`; then `3,709,973 tokens held` |
-| Memory in use | `21.9 GB` then `of 61.6 GB` | `39.7 GB available`; then `24.0 GB cached` |
+| Memory in use | `21.9 GB` then `of 61.6 GB` | `39.7 GB available`; then `24.0 GB cached`; then, only while modified memory (section 4) is at least 1 GB, `11.9 GB waiting to be written to disk` |
 | Commit | `59.3 GB` then `of 81.1 GB` | none |
 | CPU | `6%` | area key, `kernel 3%` |
 
@@ -495,7 +547,8 @@ words `Starting up`, and the notification-area icon has no dot. The sign-in time
 that fails, use the time Windows started.
 
 When the bill pane is hidden, the button `Move out of RAM` (outlined) sits in the paged pool
-gutter, 6 px below its last note.
+gutter, 6 px below its last note. When it asks first (section 6), it gives way to `Move anyway`
+(outlined) with `Cancel` (outlined) 8 px to its right, and the question is on the status line.
 
 **Bill pane.** A 1 px rule down its left edge; padding 18 px top, 24 px left and right, 28 px
 bottom. It always shows the latest sample (it does not follow the hover hairline). From the top:
@@ -529,7 +582,45 @@ bottom. It always shows the latest sample (it does not follow the hover hairline
    - the last run, if the run log (7.5) has an entry (wording in 5.15);
    - the schedule (wording in 5.15), followed by the link `Change the schedule`, which shows the
      Schedule view.
-7. 26 px below: heading `Largest pool tags` (13 px semibold). Then rows, largest bytes first,
+
+   When the button asks first (section 6), it gives way to the primary button `Move anyway`
+   with the outlined `Cancel` 8 px to its right, and in place of the two lines (and the link)
+   the question is written in 13 px ink, its amount a 14 px figure, wrapping to the pane (three
+   lines at most, which the room of the three 12 px lines holds at every scale).
+7. 26 px below: heading `Memory in use` (13 px semibold) and, at the right end of its line,
+   memory in use as of the part's last refresh (a 14 px figure, ink). Then eight compact ledger
+   rows: 5 px padding above and below and a 1 px rule between rows; a label at the left (13 px,
+   ink, cut with an ellipsis before it reaches the share), the share of memory in use
+   right-aligned 96 px in from the pane's right padding edge (12 px figure, ink-3), and the
+   amount right-aligned at the edge (14 px figure, ink).
+
+   | Label | Amount |
+   |---|---|
+   | the program with the most memory | the private working set (3.6) of all its processes |
+   | the second | the same |
+   | the third | the same |
+   | `All other programs` | the private working sets of every other process |
+   | `Paged pool in RAM` | paged pool in RAM |
+   | `Non-paged pool` | non-paged pool |
+   | `File cache` | file cache (section 4) |
+   | `Other` | memory in use minus the seven rows above, never below 0 |
+
+   - A program is an image name: processes with the same name count as one (`chrome` for all
+     of a browser's processes), names compared without regard to case. Its label is the name
+     without `.exe`, except `vmmemWSL` → `WSL and Docker` and `Memory Compression` →
+     `Compressed memory`.
+   - A private working set is a process's own pages in RAM, the figure Task Manager shows in
+     its Memory column. What programs share (program files, mapped files), page tables, driver
+     code and the rest of Windows are not in any program row; they are `Other`.
+   - Refresh when the part comes into view and then every 10 s while it shows (the window
+     visible, on the Monitor view, with the part laid out), never otherwise (section 11). A
+     refresh reads class 5 once and takes the other rows and the heading's figure from the
+     latest sample at that moment, so the rows add up to the heading's figure. Between
+     refreshes the part does not change, though the strip's readout does.
+   - If the class 5 call fails, the program rows and `Other` show a dash.
+   - The part shows only if the whole of it fits. It fits at the default size; the next part
+     then does not, until the window is taller.
+8. 26 px below: heading `Largest pool tags` (13 px semibold). Then rows, largest bytes first,
    each with 6 px padding above and below and a 1 px rule between rows:
    - first line: what the tag is (or the tag itself when PoolWatch has no description), 13 px
      ink; the size right-aligned, a 14 px figure;
@@ -539,11 +630,13 @@ bottom. It always shows the latest sample (it does not follow the hover hairline
      right, as long as the tag's share of the first row's bytes (at least 2 px).
 
    Show as many rows as fit, up to 6, then the link `All pool tags` (shows the Pool tags view).
-   If fewer than 2 rows fit, leave the whole part out.
-8. If the whole of it still fits after six tag rows: 26 px below, heading `Token leak`, then
+   If fewer than 2 rows fit, or part 7 is not shown, leave the whole part out.
+9. If the whole of it still fits after six tag rows: 26 px below, heading `Token leak`, then
    three ledger rows (`Tokens leaked` → `0.2 per second`, `Process starts` → `1.0 per second`,
    `Tokens held` → `3,709,973`), then a 12 px line `Workaround on.` or `Workaround off.` followed
-   by the link `Workaround settings` (shows the Settings view).
+   by the link `Workaround settings` (shows the Settings view). When Windows' build is one
+   section 8 can judge, 4 px below that, its line about Microsoft's fix (wording in 5.15), 12 px
+   ink-3 with figures in ink-2, wrapping to at most two lines.
 
 Parts 1 to 6 always fit at the minimum window height. The bill pane repaints only when one of
 its strings changes.
@@ -618,7 +711,9 @@ The mechanism behind this view is section 7.
    it is.
 4. 16 px below, two lines with a 110 px label column (labels in ink-2, values in ink):
    `Next run` and `Last run` (wording in 5.15). At the right end of this block, the outlined
-   button `Move out of RAM now`.
+   button `Move out of RAM now`. When it asks first (section 6), it gives way to the outlined
+   buttons `Move anyway` and `Cancel`, 8 px apart, ending where it ended; the question is on the
+   status line.
    If the copy that runs automatically comes from another build (7.2), a third line: a warn
    triangle, `The copy that runs automatically is from another build.`, and the link
    `Update it`.
@@ -642,7 +737,11 @@ Padding: 18 px top, 24 px left and right, 24 px bottom. Content is at most 760 p
 built like the Schedule view's setting rows. Headings are 13 px semibold; a heading after the
 first has 30 px of space above it.
 
-Heading `Token leak` (the mechanism is section 8):
+Heading `Token leak` (the mechanism is section 8). On the heading's line, 12 px after it and on
+its baseline, one line about Microsoft's fix for the leak (wording in 5.15; 12 px ink-3, the
+build numbers 12.5 px figures in ink-2), or nothing when section 8 cannot judge the build. It
+takes no height, so the two setting groups still fit at the minimum window height (adding it to
+the help text would not).
 
 | Name | Help | Control |
 |---|---|---|
@@ -662,9 +761,10 @@ Heading `What the numbers mean`, then a list with round bullets (13 px, ink, eac
 430 px wide, 6 px between items):
 
 - `Paged pool is kernel memory that Windows may move to the pagefile. Non-paged pool always stays in RAM.`
-- `Move out of RAM empties every program's working set, the same action as RAMMap's Empty Working Sets. It frees RAM for a while; it does not shrink the pool. Only a restart frees leaked pool memory.`
+- `Memory in use is counted as Task Manager counts it. Memory waiting to be written to disk is not in it.`
+- `Move out of RAM empties every program's working set, the same action as RAMMap's Empty Working Sets. Programs take back the memory they use, usually within minutes, so it is not a way to free RAM for good. It does not shrink the pool: only a restart frees leaked pool memory.`
 - `Tokens leaked per second compares the lowest token count of the last 10 seconds with the lowest a minute earlier, so programs starting and stopping do not count as a leak.`
-- `Version 2.0.`
+- `Version 2.1.`
 
 If the view is too short, list items are dropped from the end, then the heading with them. The
 two setting groups (six rows since 5.18) fit at the minimum window height.
@@ -762,9 +862,10 @@ Status line messages:
 
 | When | Message |
 |---|---|
+| a move by hand asks first (section 6), and the question is not in the bill pane | `Only {paged pool in RAM} of paged pool is in RAM. Moving now mostly pushes programs' memory out, and they take it back within minutes. Move anyway?` (plain, no glyph) |
 | a permission prompt is about to appear | `Asking Windows for permission…` |
-| the prompt was declined | `Cancelled. Nothing was changed.` |
-| a move by hand finished | `Moved out of RAM. Paged pool in RAM: {before} → {after}. Memory in use: {before} → {after}.` |
+| the prompt was declined, or the question was answered `Cancel` or left (section 6) | `Cancelled. Nothing was changed.` |
+| a move by hand finished | `Moved out of RAM. Paged pool in RAM: {before} → {after}. Memory in use: {before} → {after}. Programs take it back in minutes.` |
 | Windows refused the move | `Windows refused the request (code 0x{code:X8}).` |
 | the task did not report back in 30 s | `The Windows task did not answer. Try again.` |
 | workaround switched | `Workaround turned on.` / `Workaround turned off.` / `Windows did not accept the change.` |
@@ -782,6 +883,17 @@ Status line messages:
 | invalid hours | `Enter a whole number of hours from 1 to 24.` |
 | invalid time | `Enter a time such as 03:00.` |
 | an unexpected error inside PoolWatch | `Something went wrong. Details are in error.log.` |
+
+The question in the bill pane (5.7, part 6) has the same words as on the status line.
+
+Microsoft's fix for the token leak (section 8; Settings view and the bill pane's token leak
+part), with `{x.y}` the build and UBR as numbers (`26200.8655`):
+
+| Windows | Line |
+|---|---|
+| without the fix | `Microsoft fixed this leak in Windows build {build}.10075 (KB5132057). This PC has {x.y}.` |
+| with the fix | `Windows has Microsoft's fix (build {x.y}). The workaround is no longer needed.` |
+| a build section 8 cannot judge | nothing |
 
 An unexpected error never shows a dialog, in any mode. The window appends it to
 `%LOCALAPPDATA%\PoolWatch\error.log` (`error.test.log` in test mode), says so on the status line
@@ -852,6 +964,10 @@ not known yet). The dot follows the same status as the mark in the Monitor view 
   minimised, and brings it to the front.
 - A right click opens a menu: `Open`, `Move out of RAM`, a separator, `Exit`.
   `Move out of RAM` does what the button does (section 6) and is greyed while a move is pending.
+  When the button would ask first, the menu item cannot ask from the menu (a notification has
+  no buttons), so it opens the window as `Open` does, shows the Monitor view and asks there, in
+  the bill pane or the paged pool gutter; nothing moves until `Move anyway`. Otherwise it moves
+  at once, as before, and the window stays as it was.
   `Exit` ends PoolWatch.
 - The tooltip is rewritten at most every 5 s and only when its text changed; the icon only when
   the dot changes. Icons PoolWatch creates for the dot are released again.
@@ -868,7 +984,7 @@ owner signing out, and a close request that arrives while the window is already 
 
 **While the window is hidden,** what would have gone to the status line goes out as a
 notification from the icon instead, for these only: the result of a move started from the menu
-(`Moved out of RAM. Paged pool in RAM: 5.17 GB → 1.96 GB.`, `Cancelled. Nothing was changed.`,
+(`Moved out of RAM. Paged pool in RAM: 5.17 GB → 1.96 GB. Programs take it back in minutes.`, `Cancelled. Nothing was changed.`,
 `Windows refused the request (code 0x…).`) and `Something went wrong. Details are in error.log.`
 (at most once in 10 minutes). Scheduled runs never notify.
 
@@ -913,7 +1029,28 @@ elevated process with `SeProfileSingleProcessPrivilege`.
 Two buttons start it: `Move out of RAM` (Monitor) and `Move out of RAM now` (Schedule). Both are
 disabled and busy while a move is pending.
 
-1. Press: remember "paged pool in RAM" and "memory in use".
+**Asking first** (added in 2.1). Emptying the working sets frees RAM only for a while: programs
+take back the memory they use, usually within minutes, and the paged pool is the part that
+stays out. So when little paged pool is in RAM, a move gains little and costs a slow minute,
+and the button asks before it moves:
+
+- It asks when paged pool in RAM is below the limit: `AutoSkipBelowMB` (10), or 1024 MB when
+  that is 0 (`Never skip`). When paged pool in RAM cannot be read, it does not ask.
+- Asking: the pressed button gives way to `Move anyway` (in the pressed button's style and
+  place) and the outlined `Cancel` 8 px to its right, and the question appears (wording in
+  5.15): in the bill pane under the buttons (5.7, part 6), otherwise on the status line. If the
+  pressed button had the keyboard focus, `Cancel` gets it. Nothing modal: the rest of the window
+  keeps working.
+- `Move anyway` moves (step 1 on). It ignores clicks in the first 0.5 s after the question
+  appears, so a double click on the move button cannot answer it.
+- `Cancel` ends the question with `Cancelled. Nothing was changed.` on the status line. Showing
+  another view, hiding the window, or a resize that moves the button between the gutter and the
+  bill pane does the same.
+- The amount in the question is the one read when the button was pressed.
+- The notification-area menu's `Move out of RAM` asks in the window (5.18). Scheduled runs never
+  ask: they have their own skip rule (7.5).
+
+1. Press (or `Move anyway`): remember "paged pool in RAM" and "memory in use".
 2. Choose the path:
    - **Without a prompt**, when the scheduled task is installed and current (7.4):
      ask Task Scheduler to run it with the request `trim`. Live status `Moving memory out of RAM…`.
@@ -927,7 +1064,14 @@ disabled and busy while a move is pending.
      is the result. After 30 s without one: `The Windows task did not answer. Try again.`
 4. Success (status 0): add the marker at that time; play the live ping; five samples later set
    the status line to `Moved out of RAM. Paged pool in RAM: {before} → {after}. Memory in use:
-   {before} → {after}.` using the window's own readings from step 1 and from now.
+   {before} → {after}. Programs take it back in minutes.` using the window's own readings
+   from step 1 and from now. The last sentence is there because the owner read the drop in
+   memory in use as RAM freed for good (2026-12-03). It is short so that the whole message fits
+   the status line at the default window size at every scale (673 px with the widest amounts
+   of the 707 px there at 100%; "Programs take back the memory they use, usually within
+   minutes." made it 842 px and was cut off, and "… within minutes." was 4 px too long at 200%).
+   Between 1080 px and about 1165 px of width, with the bill pane showing, the message still
+   ends with an ellipsis.
 5. Anything else: `Windows refused the request (code 0x{code:X8}).`
 
 `--trim` helper: enable `SeProfileSingleProcessPrivilege` (OpenProcessToken,
@@ -1108,6 +1252,21 @@ For `low` and `fullscreen` the "after" values repeat the "before" values and the
 error code. When the file passes 64 KB the helper rewrites it with the newer half. This file is
 for finding faults; the window never reads it.
 
+The request is logged by what it means, not as it arrived (changed in 2.1: lines for scheduled
+runs read `--task $(Arg0): scheduled: …`, which looked like a fault although that literal is the
+expected one, 3.5):
+
+| Request | Logged as |
+|---|---|
+| the literal `$(Arg0)` | `--task scheduled` |
+| missing | `--task scheduled (no request)` |
+| empty | `--task scheduled (empty request)` |
+| `trim`, `sync` | `--task trim`, `--task sync` |
+| anything else | `--task ` and the request itself, cleaned and shortened |
+
+The task's XML (7.3) keeps `--task $(Arg0)`: Task Scheduler must substitute the request of
+`task.Run("trim")` there.
+
 ### 7.6 Safety notes
 
 - The elevated helper takes nothing from the registry except numbers and switches, and checks
@@ -1153,6 +1312,19 @@ no triggers when automatic runs are switched off.
 
 The setting is the live `ForegroundLockTimeout` of the logon session. Value 0 = workaround on.
 Nothing here writes Windows' own registry value.
+
+**Microsoft's fix** (added in 2.1). Microsoft fixed the leak itself in KB5132057, which brings
+builds 26100, 26200 and 26300 to UBR 10075. From the build and UBR of 3.4:
+
+| Build | UBR | Judged |
+|---|---|---|
+| 26100, 26200 or 26300 | 10075 or higher | fixed |
+| 26100, 26200 or 26300 | below 10075 | not fixed; the line names KB5132057 |
+| above 26300 | any | fixed |
+| anything else, or the values cannot be read | | not judged: no line |
+
+The line (5.15) shows in the Settings view and in the bill pane's token leak part. It only
+informs: the workaround and `Keep it on` work as before either way.
 
 What switches it off, measured on the reference PC:
 
@@ -1346,6 +1518,11 @@ tokens_held=
 tokens_leaked_per_sec=
 flt_live_ms=
 resident_available=True
+file_cache_bytes=                      (2.1)
+programs_private_bytes=                (2.1: the sum of every process's private working set, 3.6)
+programs_status=0x00000000             (2.1: the class 5 NTSTATUS)
+windows_build=26200.8655               (2.1: build.UBR; empty when not readable)
+windows_fix=no                         (2.1: yes, no, or unknown, as section 8 judges it)
 tag_count=
 tag=Toke|P|{allocs}|{frees}|{outstanding}|{bytes}
 tag=File|N|...
@@ -1353,7 +1530,9 @@ tag=File|N|...
 
 One `tag=` line for every tag and pool with non-zero bytes or allocations. The 4 tag characters
 are written as they are, including a trailing space; a byte that is not printable ASCII is
-written as `?`. `tag_count` is the kernel's entry count; `free_bytes` is zero plus free pages.
+written as `?`. `tag_count` is the kernel's entry count; `free_bytes` is zero plus free pages;
+`in_use_bytes` and `modified_bytes` follow section 4 (since 2.1 the first leaves the second
+out).
 
 ## 10. Settings
 
@@ -1378,7 +1557,7 @@ written as `?`. `tag_count` is the kernel's entry count; `free_bytes` is zero pl
 | `AutoEveryMinutes` | 5 to 1440 | 60 |
 | `AutoEveryUnit` | `m` or `h`: how the field shows it | `h` |
 | `AutoDailyAt` | `HH:mm` | `03:00` |
-| `AutoSkipBelowMB` | 0 (never skip), 2048, 4096 or 8192 | 4096 |
+| `AutoSkipBelowMB` | 0 (never skip), 2048, 4096 or 8192; also the limit below which a move by hand asks first (section 6; 1024 MB when 0) | 4096 |
 | `AutoSkipFullScreen` | 0 or 1 | 1 |
 | `RunLog` | multi-string, 7.5 | empty |
 
@@ -1400,6 +1579,11 @@ Measured with the real window visible on the Monitor view at the default size, 1
 - Private memory at most 50 MB; no growth in memory, handles or GDI objects over 10 minutes.
 - No timer other than the sample timer exists while nothing is animating. Registry and task
   checks ride on the sample timer (7.4, section 8).
+- The bill pane's `Memory in use` part (5.7, part 7) is the one costly reading: a class 5 call
+  costs 3.5 to 6.7 ms of CPU on the reference PC (3.6), so it runs on the sample timer at most
+  every 10 s, only while that part shows, into a buffer kept between calls, with the program
+  names kept between refreshes (a new string only for a name not seen before). That adds at
+  most about 0.7 ms per second on average to the Monitor view and nothing anywhere else.
 
 How, as built and measured in the fourth build (3 to 4 ms per second at 1300 × 1075 px: a fixed
 1.4 ms plus about 1.9 ms per million pixels repainted):
@@ -1455,20 +1639,33 @@ equivalence check) and adds at least:
   scales 1, 1.25, 1.5 and 2: every visible control lies inside the client area, no two visible
   controls overlap, the bill pane shows exactly from 1080 px of width, and a resize sequence
   (default → minimum → default → large → default) gives the same layout as going straight to
-  each size.
+  each size;
+- since 2.1: memory in use leaves out modified memory and adds up with available and modified
+  to the total (live); class 80's modified count and class 2's file cache are plausible (live);
+  class 5 parses, finds this process with its own working set, and its private sum lies below
+  memory in use (live); the `Memory in use` part's rows as a pure function (grouping by name
+  without regard to case, the friendly names, the top three, `Other` never below 0); the part
+  fits at the default size at every scale; the Windows build judgement for every row of
+  section 8; the helper log's mode names (7.5); when a move by hand asks first (limit, 0 means
+  1024 MB, unknown readings); the question fits its places (three lines in the bill pane, one
+  status line at the minimum width) and the gutter's third memory note fits the gutter.
 
 Acceptance tests (the scripts in `tests\` cover 3 to 9):
 
 1. `build.ps1` builds with no warnings.
 2. `--selftest` passes.
-3. `--dump` agrees with poolmon and the performance counters as before.
+3. `--dump` agrees with poolmon and the performance counters as before; since 2.1 also memory
+   in use with total − available − "Modified Page List Bytes", the file cache with "System
+   Cache Resident Bytes", and the programs' private sum with "\Process(_Total)\Working Set -
+   Private".
 4. `--shot --demo` for every view, both themes, scales 1, 1.25, 1.5 and 2, at the default and
    minimum sizes: nothing clipped, overlapping or cut off; compared side by side with the
    tracker's pictures.
 5. Real window: controls, tabs, keyboard, resize, another monitor, second launch, `--quit`.
 6. Efficiency budget met on all four views.
 7. Test mode, end to end, without a prompt: switch on → the test task has a trigger → change
-   the schedule → next run changes → `Move out of RAM now` → a `hand` entry appears → a scheduled
+   the schedule → next run changes → `Move out of RAM now` (and `Move anyway` when it asks) → a
+   `hand` entry appears → a scheduled
    run fires → an `auto` entry appears, with each skip rule → switch off → no triggers.
 8. With the owner present: the real task is set up after one prompt; a move by hand then needs
    no prompt; a scheduled run happens with the window closed.
@@ -1496,9 +1693,22 @@ Acceptance tests (the scripts in `tests\` cover 3 to 9):
 - 2026-11-28, before the fifth build: Task Scheduler passes the literal `$(Arg0)` when a trigger
   fires, and an unelevated `SetSecurityDescriptor` call damages a task's permissions while
   reporting failure (3.5).
+- 2.1 (2026-12-03). The owner pressed `Move out of RAM` at 40 GB in use. Task Manager soon
+  showed about 20 GB, PoolWatch said 41,563 MB → 32,812 MB and later 28.5 GB. Two causes: 2.0
+  counted the modified list as in use (section 4 had called that formula Task Manager's, which
+  it is not), and a move by hand reads like a RAM cleaner although programs take their memory
+  back within minutes. Hence: memory in use as Task Manager counts it, a note on the strip while
+  much is waiting to be written to disk, the sentence after a move, the question before a move
+  that would gain little (section 6), and the bill pane's `Memory in use` part, which shows
+  where memory goes. Also in 2.1: helper log lines for scheduled runs read
+  `--task $(Arg0): scheduled: …`, which looked like a fault; they now name the request (7.5).
+  And Microsoft fixed the token leak in KB5132057 (build 26200.10075), which the reference PC
+  (26200.8655) did not have yet; the window now says whether Windows has it (section 8).
 
 ## 14. Out of scope
 
-Per-process lists, disk, network and GPU graphs, removing the scheduled task or the
+Per-process lists (beyond the three programs of the bill pane's `Memory in use` part), disk,
+network and GPU graphs, a warning that the workaround works less well while something is full
+screen (still being measured), removing the scheduled task or the
 protected copy (the owner does that by hand in Task Scheduler and Explorer if they ever want to),
 schedules other than "every N" and "daily at", and anything that needs a driver.

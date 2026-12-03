@@ -84,6 +84,24 @@ namespace PoolWatch
         public List<RunEntry> RunLog = new List<RunEntry>();
         public bool MovePending;
 
+        // A move by hand that asks first (spec 6): the view asking (-1 none, 0 Monitor, 2
+        // Schedule), whether the Monitor asks in the bill pane, the amount in the question, and
+        // when it was asked (sampler seconds; "Move anyway" ignores the first 0.5 s).
+        public int AskView = -1;
+        public bool AskInBill;
+        public double AskResident, AskTime;
+
+        public string AskText
+        {
+            get { return AskView < 0 ? "" : Words.AskLittleInRam(AskResident); }
+        }
+
+        // The bill pane's Memory in use part (5.7, part 7), as its last refresh left it.
+        public readonly MemoryParts Parts = new MemoryParts();
+
+        // Microsoft's fix for the token leak (section 8): the line, or "" when the build is not judged.
+        public string FixLine = "";
+
         public bool Demo;
         public DateTime DemoNow = new DateTime(2026, 11, 28, 14, 30, 0, DateTimeKind.Local);
 

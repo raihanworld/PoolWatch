@@ -34,6 +34,11 @@ namespace PoolWatch
                 Guard("auto_status_line_checks", StatusLineChecks);
                 Guard("auto_schedule_word_checks", ScheduleWordChecks);
                 Guard("auto_field_checks", FieldChecks);
+                Guard("v21_mode_name_checks", ModeNameChecks);
+                Guard("v21_ask_checks", AskChecks);
+                Guard("v21_in_use_checks", InUseChecks);
+                Guard("v21_windows_fix_checks", WindowsFixChecks);
+                Guard("v21_memory_parts_checks", MemoryPartsChecks);
             }
             finally
             {
@@ -409,7 +414,8 @@ namespace PoolWatch
         static void HelperLogChecks()
         {
             DateTime t = new DateTime(2026, 11, 28, 14, 5, 7);
-            Eq("auto_helper_log_line", HelperLog.Line(t, 1234, "--task $(Arg0)", "moved", 0), "2026-11-28 14:05:07 [1234] --task $(Arg0): moved; exit 0");
+            Eq("auto_helper_log_line", HelperLog.Line(t, 1234, AutoHelper.ModeName("$(Arg0)"), "scheduled: moved", 0),
+               "2026-11-28 14:05:07 [1234] --task scheduled: scheduled: moved; exit 0");
             Eq("auto_helper_log_line_cleans_control_characters", HelperLog.Line(t, 1, "--task a\r\nb", "x\ty", 740), "2026-11-28 14:05:07 [1] --task a??b: x?y; exit 740");
             Eq("auto_helper_log_line_status_in_hex", HelperLog.Line(t, 1, "--trim", "failed", unchecked((int)0xC0000061)), "2026-11-28 14:05:07 [1] --trim: failed; exit 0xC0000061");
             StringBuilder sb = new StringBuilder();
@@ -513,7 +519,13 @@ namespace PoolWatch
             Eq("auto_status_asking_permission", Words.AskingPermission, "Asking Windows for permission" + Fmt.Ellipsis);
             Eq("auto_status_cancelled", Words.Cancelled, "Cancelled. Nothing was changed.");
             Eq("auto_status_moved_by_hand", Words.MovedByHand(3758096384, 1342177280, 20 * GB, 19864223744),
-               "Moved out of RAM. Paged pool in RAM: 3.50 GB " + ar + " 1.25 GB. Memory in use: 20.0 GB " + ar + " 18.5 GB.");
+               "Moved out of RAM. Paged pool in RAM: 3.50 GB " + ar + " 1.25 GB. Memory in use: 20.0 GB " + ar + " 18.5 GB. " +
+               "Programs take it back in minutes.");
+            Eq("auto_notice_moved_from_the_menu", Words.MovedNotice(5551245721, 2104533975),
+               "Moved out of RAM. Paged pool in RAM: 5.17 GB " + ar + " 1.96 GB. Programs take it back in minutes.");
+            Eq("v21_status_ask_little_in_ram", Words.AskLittleInRam(1288490188),
+               "Only 1.20 GB of paged pool is in RAM. Moving now mostly pushes programs' memory out, and they take it back within minutes. Move anyway?");
+            Eq("v21_note_modified", Words.Modified(12777527705), "11.9 GB waiting to be written to disk");
             Eq("auto_status_refused", Words.Refused(unchecked((int)0xC0000061)), "Windows refused the request (code 0xC0000061).");
             Eq("auto_status_refused_small_code", Words.Refused(5), "Windows refused the request (code 0x00000005).");
             Eq("auto_status_task_no_answer", Words.TaskNoAnswer, "The Windows task did not answer. Try again.");
@@ -612,6 +624,114 @@ namespace PoolWatch
             Time("auto_field_time_dot_refused", "3.00", false, 0);
             Time("auto_field_time_letters_refused", "ab:cd", false, 0);
             Time("auto_field_time_number_only_refused", "300", false, 0);
+        }
+
+        // --- 2.1 ---------------------------------------------------------------------------------
+
+        // 7.5: the helper log names a request by what it means.
+        static void ModeNameChecks()
+        {
+            Eq("v21_mode_name_arg0_literal", AutoHelper.ModeName("$(Arg0)"), "--task scheduled");
+            Eq("v21_mode_name_missing", AutoHelper.ModeName(null), "--task scheduled (no request)");
+            Eq("v21_mode_name_empty", AutoHelper.ModeName(""), "--task scheduled (empty request)");
+            Eq("v21_mode_name_trim", AutoHelper.ModeName("trim"), "--task trim");
+            Eq("v21_mode_name_sync", AutoHelper.ModeName("sync"), "--task sync");
+            Eq("v21_mode_name_junk_as_given", AutoHelper.ModeName("$(arg0)"), "--task $(arg0)");
+            Eq("v21_task_xml_keeps_the_literal", AutoTask.Arguments(false), "--task $(Arg0)");
+        }
+
+        // Section 6, "Asking first": below the skip limit, or 1 GB when that is 0; never on an
+        // unknown reading.
+        static void AskChecks()
+        {
+            SelfTest.Check("v21_ask_below_limit", AutoHelper.AskFirst(3 * GB, 4096), "");
+            SelfTest.Check("v21_ask_not_at_limit", !AutoHelper.AskFirst(4 * GB, 4096), "");
+            SelfTest.Check("v21_ask_not_above_limit", !AutoHelper.AskFirst(5 * GB, 4096), "");
+            SelfTest.Check("v21_ask_limit_2_gb", AutoHelper.AskFirst(2 * GB - 1, 2048) && !AutoHelper.AskFirst(2 * GB, 2048), "");
+            SelfTest.Check("v21_ask_never_skip_means_1_gb", AutoHelper.AskFirst(1 * GB - 1, 0) && !AutoHelper.AskFirst(1 * GB, 0) && AutoHelper.AskLimitMB(0) == 1024, "");
+            SelfTest.Check("v21_ask_not_on_unknown", !AutoHelper.AskFirst(double.NaN, 4096) && !AutoHelper.AskFirst(-1, 4096), "");
+            SelfTest.Check("v21_ask_zero_in_ram", AutoHelper.AskFirst(0, 4096), "");
+        }
+
+        // Section 4: total - available - modified; without a modified count, the 2.0 formula.
+        static void InUseChecks()
+        {
+            SelfTest.Check("v21_in_use_leaves_out_modified", Sampler.InUsePages(1000, 300, 200) == 500, "got " + Sampler.InUsePages(1000, 300, 200));
+            SelfTest.Check("v21_in_use_without_class80", Sampler.InUsePages(1000, 300, -1) == 700, "got " + Sampler.InUsePages(1000, 300, -1));
+            SelfTest.Check("v21_in_use_never_negative", Sampler.InUsePages(1000, 900, 300) == 0, "got " + Sampler.InUsePages(1000, 900, 300));
+            SelfTest.Check("v21_in_use_unknown", double.IsNaN(Sampler.InUsePages(0, 300, 10)) && double.IsNaN(Sampler.InUsePages(1000, -1, 10)), "");
+            // The reading of 2026-12-03 in MB: Task Manager's In use 29,050, Modified 197, Standby
+            // 33,769 and Free 17 make 63,033 of 63,032 (rounding).
+            long mb = 1024 * 1024 / 4096;
+            double inUse = Sampler.InUsePages(63032 * mb, (33769 + 17) * mb, 197 * mb) / mb;
+            SelfTest.Check("v21_in_use_task_manager_example", Math.Abs(inUse - 29049) < 0.5, "got " + inUse + " MB");
+        }
+
+        // Section 8, Microsoft's fix: every row of the table.
+        static void WindowsFixChecks()
+        {
+            Eq("v21_fix_26200_8655", WindowsFix.Line(26200, 8655),
+               "Microsoft fixed this leak in Windows build 26200.10075 (KB5132057). This PC has 26200.8655.");
+            Eq("v21_fix_26100_10074", WindowsFix.Line(26100, 10074),
+               "Microsoft fixed this leak in Windows build 26100.10075 (KB5132057). This PC has 26100.10074.");
+            Eq("v21_fix_26200_10075", WindowsFix.Line(26200, 10075), "Windows has Microsoft's fix (build 26200.10075). The workaround is no longer needed.");
+            Eq("v21_fix_26100_12000", WindowsFix.Line(26100, 12000), "Windows has Microsoft's fix (build 26100.12000). The workaround is no longer needed.");
+            Eq("v21_fix_26300_10000", WindowsFix.Line(26300, 10000), "Microsoft fixed this leak in Windows build 26300.10075 (KB5132057). This PC has 26300.10000.");
+            Eq("v21_fix_26300_10075", WindowsFix.Line(26300, 10075), "Windows has Microsoft's fix (build 26300.10075). The workaround is no longer needed.");
+            Eq("v21_fix_above_26300", WindowsFix.Line(26400, 1), "Windows has Microsoft's fix (build 26400.1). The workaround is no longer needed.");
+            Eq("v21_fix_not_judged_22631", WindowsFix.Line(22631, 4460), "");
+            Eq("v21_fix_not_judged_26150", WindowsFix.Line(26150, 20000), "");
+            Eq("v21_fix_not_judged_unreadable", WindowsFix.Line(26200, -1) + WindowsFix.Line(-1, 10075), "");
+            Eq("v21_fix_words", WindowsFix.Word(26200, 8655) + " " + WindowsFix.Word(26200, 10075) + " " + WindowsFix.Word(-1, -1), "no yes unknown");
+        }
+
+        // 5.7 part 7: grouping, names, the top three and Other, as pure functions.
+        static void MemoryPartsChecks()
+        {
+            Eq("v21_program_name_exe", ProgramMemory.Display("Code.exe"), "Code");
+            Eq("v21_program_name_exe_upper", ProgramMemory.Display("SETUP.EXE"), "SETUP");
+            Eq("v21_program_name_wsl", ProgramMemory.Display("vmmemWSL"), "WSL and Docker");
+            Eq("v21_program_name_compression", ProgramMemory.Display("Memory Compression"), "Compressed memory");
+            Eq("v21_program_name_plain", ProgramMemory.Display("System"), "System");
+
+            using (ProgramMemory pm = new ProgramMemory())
+            {
+                pm.Begin();
+                pm.Add("Code.exe", 100 * MB);
+                pm.Add("code.EXE", 50 * MB);
+                pm.Add("vmmemWSL", 120 * MB);
+                pm.Add("Memory Compression", 30 * MB);
+                pm.Add("chrome.exe", 10 * MB);
+                pm.Add("chrome.exe", 15 * MB);
+                pm.Add("System", 0);
+                pm.Finish();
+                string got = pm.TopName(0) + "=" + pm.TopBytes(0) / MB + ", " + pm.TopName(1) + "=" + pm.TopBytes(1) / MB + ", " +
+                             pm.TopName(2) + "=" + pm.TopBytes(2) / MB + ", others=" + pm.OthersBytes / MB + ", total=" + pm.PrivateTotal / MB;
+                Eq("v21_program_grouping_top_three", got, "Code=150, WSL and Docker=120, Compressed memory=30, others=25, total=325");
+                int made = pm.NamesMade;
+                pm.Begin();
+                pm.Add("chrome.exe", 400 * MB);
+                pm.Add("CODE.exe", 1 * MB);
+                pm.Finish();
+                got = pm.TopName(0) + "=" + pm.TopBytes(0) / MB + ", " + pm.TopName(1) + "=" + pm.TopBytes(1) / MB + ", " +
+                      (pm.TopName(2) ?? "none") + ", others=" + pm.OthersBytes / MB;
+                Eq("v21_program_grouping_second_pass", got, "chrome=400, Code=1, none, others=0");
+                SelfTest.Check("v21_program_names_reused", pm.NamesMade == made, "made " + (pm.NamesMade - made) + " new names for known programs");
+            }
+
+            MemoryParts parts = new MemoryParts();
+            string[] abc = { "a", "b", "c" };
+            double[] amounts = { 5 * GB, 3 * GB, 2 * GB };
+            parts.Set(20 * GB, true, abc, amounts, 4 * GB, 1 * GB, 1.5 * GB, 0.5 * GB);
+            SelfTest.Check("v21_parts_other_is_the_rest", Math.Abs(parts.Amounts[7] - 3 * GB) < 1, "other " + parts.Amounts[7] / GB + " GB");
+            parts.Set(10 * GB, true, abc, amounts, 4 * GB, 1 * GB, 1.5 * GB, 0.5 * GB);
+            SelfTest.Check("v21_parts_other_never_negative", parts.Amounts[7] == 0, "other " + parts.Amounts[7]);
+            parts.Set(20 * GB, false, abc, amounts, 4 * GB, 1 * GB, 1.5 * GB, 0.5 * GB);
+            SelfTest.Check("v21_parts_class5_failed_dashes", double.IsNaN(parts.Amounts[0]) && double.IsNaN(parts.Amounts[3]) && double.IsNaN(parts.Amounts[7]) &&
+                           parts.Amounts[4] == 1 * GB && parts.Label(0) == "", "");
+            parts.Set(20 * GB, true, new string[] { "a", "b", null }, amounts, 4 * GB, 1 * GB, 1.5 * GB, 0.5 * GB);
+            SelfTest.Check("v21_parts_two_programs_only", double.IsNaN(parts.Amounts[2]) && Math.Abs(parts.Amounts[7] - 5 * GB) < 1, "other " + parts.Amounts[7] / GB + " GB");
+            Eq("v21_parts_labels", string.Join("|", MemoryParts.FixedLabels), "All other programs|Paged pool in RAM|Non-paged pool|File cache|Other");
         }
     }
 }

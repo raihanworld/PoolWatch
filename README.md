@@ -109,7 +109,8 @@ processes a second), one-minute windows a few minutes apart:
 
 That is 93% fewer tokens left behind per process start.
 
-**Move out of RAM.** It frees RAM; it does not shrink the pool (nothing but a restart does).
+**Move out of RAM.** It frees RAM for a while; it does not shrink the pool (nothing but a restart
+does), and programs take back the memory they use within minutes.
 
 | Run | Paged pool in RAM | Memory in use |
 |---|---|---|
@@ -209,7 +210,8 @@ reading a second:
 | Hidden in the tray, or minimised | 0.22 to 0.26 ms |
 
 Memory: 41 MB. A reading is four system calls; the graphs are drawn incrementally, so a new
-second costs one new column.
+second costs one new column. The list of where memory goes, beside the graphs, adds one more
+call every 10 seconds while it shows: 3.5 to 6.7 ms each, under 0.7 ms per second.
 
 The numbers are checked against the tools they replace. Every counter of every tag lies between
 two `poolmon` snapshots taken either side of a PoolWatch reading (3,564 tags), and the totals
@@ -248,7 +250,8 @@ folder under `%LOCALAPPDATA%`.
 |---|---|
 | Pool sizes, commit, paged pool in RAM | `NtQuerySystemInformation`, class 2 (`SystemPerformanceInformation`) |
 | Per-tag allocations, frees and bytes | class 22 (`SystemPoolTagInformation`): a few thousand entries in 0.3 ms |
-| Standby, modified and free memory | class 80 (`SystemMemoryListInformation`) |
+| Standby, modified and free memory | class 80 (`SystemMemoryListInformation`); memory in use leaves out modified memory, as Task Manager does |
+| Where memory in use goes | class 5 (`SystemProcessInformation`): private working sets, grouped by program, every 10 s while that list shows |
 | Token leak rate | growth of the outstanding `Toke` count against process starts (`Proc` allocations), with floors that ignore the bursts of normal start-up |
 | Move out of RAM | `NtSetSystemInformation(80, MemoryEmptyWorkingSets)`, the call behind RAMMap's menu item |
 | Runs without a prompt | a Task Scheduler task registered through COM; the window asks it to run, and only ever passes one of two fixed words |

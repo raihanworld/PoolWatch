@@ -827,6 +827,37 @@ namespace PoolWatch
             return HelperRequest.Unknown;
         }
 
+        // How the helper log names a --task request (7.5): by what it means, so the literal $(Arg0)
+        // of a scheduled run does not read like a fault.
+        public static string ModeName(string request)
+        {
+            if (request == null) return "--task scheduled (no request)";
+            if (request.Length == 0) return "--task scheduled (empty request)";
+            switch (ParseRequest(request))
+            {
+                case HelperRequest.Scheduled: return "--task scheduled";
+                case HelperRequest.Trim: return "--task trim";
+                case HelperRequest.Sync: return "--task sync";
+                default: return "--task " + request;
+            }
+        }
+
+        // A move by hand asks first below this many MB of paged pool in RAM (spec 6): the skip
+        // limit of automatic runs, or 1 GB when that is "Never skip".
+        public const int AskDefaultMB = 1024;
+
+        public static int AskLimitMB(int skipBelowMB)
+        {
+            return skipBelowMB > 0 ? skipBelowMB : AskDefaultMB;
+        }
+
+        // An unknown reading (NaN or negative) never asks.
+        public static bool AskFirst(double residentBytes, int skipBelowMB)
+        {
+            if (double.IsNaN(residentBytes) || double.IsInfinity(residentBytes) || residentBytes < 0) return false;
+            return residentBytes < AskLimitMB(skipBelowMB) * (double)MiB;
+        }
+
         // The scheduled run's rules (7.5), in their order. A negative reading means "not available",
         // which never counts as little in RAM.
         public static RunDecision Decide(bool autoOn, long residentBytes, int limitMB, bool skipFullScreen, bool fullScreenNow)
@@ -865,7 +896,7 @@ namespace PoolWatch
         // --task [request] (7.5).
         public static int Task(string request)
         {
-            string mode = "--task " + (request == null ? "(no request)" : request.Length == 0 ? "(empty)" : request);
+            string mode = ModeName(request);
             HelperRequest r = ParseRequest(request);
             if (r == HelperRequest.Unknown)
             {

@@ -128,6 +128,14 @@ namespace PoolWatch
             }
         }
 
+        // Room for a message after the time (and after the glyph of a success or an error), for the
+        // fit checks of the self-test.
+        public int StatusRoom(bool glyph)
+        {
+            Ui ui = U;
+            return StatusRight - StatusLeft - ui.Fig12.Width("88:88") - Px(8) - (glyph ? Px(12) + Px(6) : 0);
+        }
+
         public void InvalidateStatus()
         {
             Invalidate(StatusRect);

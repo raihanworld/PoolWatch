@@ -22,6 +22,19 @@ $before = Get-MemSnap 'before the move'
 Write-Host (Format-MemSnap $before)
 [void][Ui]::Click($btn)
 Write-Host ("pressed at {0:HH:mm:ss}" -f (Get-Date))
+# 2.1 (SPEC section 6): with less paged pool in RAM than the skip limit (1 GB when it is "Never
+# skip") the button asks first, and "Move anyway" answers only after 0.5 s.
+Start-Sleep -Milliseconds 800
+$anyway = Find-Control $pw 'Move anyway'
+if ($anyway -ne [IntPtr]::Zero -and [Ui]::IsWindowVisible($anyway)) {
+    $d = Get-Describe $pw
+    $q = @($d.Text | Where-Object { $_ -match '^Only .+ of paged pool is in RAM\.' }) + @($d.Map['status'] | Where-Object { $_ -match 'Only .+ of paged pool is in RAM\.' })
+    Check 'asked first: the question shows' ($q.Count -gt 0) $d.Map['status']
+    Check 'asked first: the move button is hidden while asking' (-not [Ui]::IsWindowVisible($btn)) ''
+    Write-Host ("asked first ({0}); pressing Move anyway" -f ($q | Select-Object -First 1))
+    [void][Ui]::Click($anyway)
+    Write-Host ("Move anyway pressed at {0:HH:mm:ss}" -f (Get-Date))
+} else { Write-Host 'no question asked (enough paged pool in RAM)' }
 Start-Sleep -Milliseconds 1500
 Check 'the button is disabled while the move is pending' (-not [Ui]::IsWindowEnabled($btn)) ''
 $d = Get-Describe $pw

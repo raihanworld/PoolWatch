@@ -69,6 +69,8 @@ namespace PoolWatch
                 // Memory in use drops by 2.4 GB at the trim and climbs back to 30.4 GB by "now".
                 double resident;
                 double inUse = 28.0 + 0.5 * (Math.Sin(t / 900) - Math.Sin(last / 900)) + 0.05 * Noise();
+                // What a move pushes out waits on the modified list for a while (section 4).
+                double modified = 0.25 + 0.02 * Noise();
                 if (t < tTrim)
                 {
                     resident = 2.0 + 1.35 * (t / tTrim) + 0.01 * Noise();
@@ -79,6 +81,7 @@ namespace PoolWatch
                     double k = (1 - Math.Exp(-(t - tTrim) / 45)) / (1 - Math.Exp(-130 / 45.0));
                     resident = 0.95 + (2.31 - 0.95) * k + 0.005 * Noise();
                     inUse += 2.4 * k;
+                    modified += 2.2 * Math.Exp(-(t - tTrim) / 40);
                 }
                 v[History.SPaged] = paged * GB;
                 v[History.SResident] = Math.Min(paged, resident) * GB;
@@ -91,7 +94,8 @@ namespace PoolWatch
                 held += 21;
                 v[History.STokHeld] = Math.Round(held);
                 v[History.SInUse] = inUse * GB;
-                v[History.SAvail] = app.PhysTotalBytes - v[History.SInUse];
+                v[History.SModified] = modified * GB;
+                v[History.SAvail] = app.PhysTotalBytes - v[History.SInUse] - v[History.SModified];
                 v[History.SCached] = (9.7 + 0.3 * Math.Sin(t / 600) + 0.02 * Noise()) * GB;
                 v[History.SCommit] = (74.2 + 0.8 * (Math.Sin(t / 1100) - Math.Sin(last / 1100)) + 0.03 * Noise()) * GB;
                 v[History.SCommitLimit] = 87.1 * GB;
@@ -103,6 +107,12 @@ namespace PoolWatch
                 if (i == (int)tTrim + 5) { residentAfter = v[History.SResident]; inUseAfter = v[History.SInUse]; }
             }
             h.AddMarker(tTrim);
+
+            // The bill pane's Memory in use part (5.7, part 7), as a refresh at "now" would leave it.
+            string[] programs = { "WSL and Docker", "chrome", "Code" };
+            double[] programBytes = { 5.84 * GB, 3.62 * GB, 2.95 * GB };
+            app.Parts.Set(v[History.SInUse], true, programs, programBytes, 6.12 * GB, v[History.SResident], v[History.SNonPaged], 1.88 * GB);
+            app.FixLine = WindowsFix.Line(26200, 8655);
 
             // Tag table: a snapshot 60 s before "now", then the table built against it.
             string[] tags = { "Toke", "File", "SeAt", "D2d ", "SeTd", "MmSt", "Ntff", "CM31", "Proc", "Thre", "Even", "FMfn", "EtwB", "SeTl" };

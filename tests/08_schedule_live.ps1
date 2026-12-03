@@ -51,6 +51,10 @@ Write-Host '--- 2. a move by hand: no prompt should appear ---'
 $before = Get-MemSnap 'before the move'; Write-Host (Format-MemSnap $before)
 $newest0 = Newest
 [void][Ui]::Click((Find-Control $pw 'Move out of RAM now'))
+# 2.1 (SPEC section 6): with little paged pool in RAM the button asks first; answer after 0.5 s.
+Start-Sleep -Milliseconds 800
+$anyway = Find-Control $pw 'Move anyway'
+if ($anyway -ne [IntPtr]::Zero -and [Ui]::IsWindowVisible($anyway)) { Write-Host 'asked first; pressing Move anyway'; [void][Ui]::Click($anyway) }
 $moved = Wait-Until { $n = Newest; $n -ne $newest0 -and $n -match '\|hand\|' } 45 500
 $a = Get-MemSnap 'after the move'; Write-Host (Format-MemSnap $a)
 $n = Newest
