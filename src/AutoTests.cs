@@ -325,6 +325,22 @@ namespace PoolWatch
             string[] many = new string[30];
             for (int i = 0; i < many.Length; i++) many[i] = ok;
             SelfTest.Check("auto_runlog_parseall_cap_20", RunLog.ParseAll(many).Count == 20, "");
+
+            // The entry that answers a move by hand (spec 6, step 3).
+            string hand = failed.Format(), auto = low.Format();
+            if (failed.Auto || !low.Auto || !moved.Auto) throw new InvalidOperationException("the fixed entries changed kind");
+            Eq("runlog_since_nothing_new", Since(new string[] { ok }, ok, false), "none");
+            Eq("runlog_since_hand_on_top", Since(new string[] { hand, ok }, ok, false), hand);
+            Eq("runlog_since_hand_under_a_scheduled_run", Since(new string[] { auto, hand, ok }, ok, false), hand);
+            Eq("runlog_since_not_an_older_hand", Since(new string[] { auto, ok, hand }, ok, false), "none");
+            Eq("runlog_since_first_entry_ever", Since(new string[] { hand }, "", false), hand);
+            Eq("runlog_since_scheduled_run", Since(new string[] { hand, auto, ok }, ok, true), auto);
+        }
+
+        static string Since(string[] lines, string known, bool auto)
+        {
+            RunEntry e = RunLog.NewestSince(lines, known, auto);
+            return e == null ? "none" : e.Format();
         }
 
         // --- settings (10, 7.6) --------------------------------------------------------------------
@@ -401,6 +417,7 @@ namespace PoolWatch
             SelfTest.Check("auto_next_run_none_before_1900", AutoTask.NextRunFrom(new DateTime(1899, 12, 30)) == DateTime.MinValue, "");
             DateTime next = new DateTime(2026, 11, 28, 15, 5, 0);
             SelfTest.Check("auto_next_run_kept", AutoTask.NextRunFrom(next) == next, "");
+            NextRunFitsChecks();
             SelfTest.Check("auto_same_path_ignores_quotes_and_case", AutoTask.SamePath("\"" + p.ToUpperInvariant() + "\"", p) && !AutoTask.SamePath("", p) &&
                            !AutoTask.SamePath(null, p) && !AutoTask.SamePath(p + "x", p), "");
             string exe = Program.ExePath;
@@ -410,6 +427,27 @@ namespace PoolWatch
         }
 
         // --- the helper log (7.5) ------------------------------------------------------------------
+
+        // After a schedule change the window waits for a next run that fits the new settings, so the
+        // task as an earlier change left it is not taken for the result (7.6).
+        static void NextRunFitsChecks()
+        {
+            DateTime saved = new DateTime(2026, 12, 23, 17, 5, 40), now = saved.AddSeconds(3);
+            AutoSettings s = new AutoSettings();
+            s.Daily = true;
+            s.DailyAt = 180;
+            SelfTest.Check("next_run_fits_daily", AutoTask.NextRunFits(s, new DateTime(2026, 12, 24, 3, 0, 0), saved, now), "");
+            SelfTest.Check("next_run_daily_refuses_another_time", !AutoTask.NextRunFits(s, new DateTime(2026, 12, 23, 22, 5, 0), saved, now), "");
+            SelfTest.Check("next_run_daily_refuses_two_days_ahead", !AutoTask.NextRunFits(s, new DateTime(2026, 12, 25, 3, 0, 0), saved, now), "");
+            SelfTest.Check("next_run_fits_refuses_none", !AutoTask.NextRunFits(s, DateTime.MinValue, saved, now), "");
+            s.Daily = false;
+            s.EveryMinutes = 120;
+            SelfTest.Check("next_run_fits_every", AutoTask.NextRunFits(s, new DateTime(2026, 12, 23, 19, 5, 0), saved, now), "");
+            SelfTest.Check("next_run_fits_every_across_a_minute", AutoTask.NextRunFits(s, new DateTime(2026, 12, 23, 19, 6, 0), saved, saved.AddSeconds(25)), "");
+            SelfTest.Check("next_run_every_refuses_the_shorter_one_before", !AutoTask.NextRunFits(s, new DateTime(2026, 12, 23, 17, 10, 0), saved, now), "");
+            s.EveryMinutes = 5;
+            SelfTest.Check("next_run_every_refuses_the_longer_one_before", !AutoTask.NextRunFits(s, new DateTime(2026, 12, 23, 19, 5, 0), saved, now), "");
+        }
 
         static void HelperLogChecks()
         {
@@ -427,6 +465,26 @@ namespace PoolWatch
             SelfTest.Check("auto_helper_log_keeps_newer_half", kept.Length <= text.Length / 2 + 40 && kept.Length >= text.Length / 2 - 40 &&
                            kept.StartsWith("line ", StringComparison.Ordinal) && kept.EndsWith(last, StringComparison.Ordinal),
                            kept.Length + " of " + text.Length + " chars kept");
+
+            // Where an open log really is (7.6).
+            const string asked = @"C:\Users\A\AppData\Local\PoolWatch\helper.log";
+            SelfTest.Check("log_in_place", LogFile.SamePlace(@"\\?\C:\Users\A\AppData\Local\PoolWatch\helper.log", asked) &&
+                           LogFile.SamePlace(@"\\?\D:\Profiles\A\Local\poolwatch\HELPER.LOG", asked) &&
+                           LogFile.SamePlace(@"\\?\UNC\server\share\A\PoolWatch\helper.log", asked), "");
+            SelfTest.Check("log_led_elsewhere", !LogFile.SamePlace(@"\\?\C:\Windows\System32\helper.log", asked) &&
+                           !LogFile.SamePlace(@"\\?\C:\Windows\PoolWatch\other.log", asked) &&
+                           !LogFile.SamePlace(@"\\?\C:\Windows\NotPoolWatch\helper.log", asked) && !LogFile.SamePlace("", asked), "");
+
+            // A real file, always the same one, so runs leave nothing new behind.
+            string path = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "PoolWatch.selftest", "PoolWatch", "log.txt");
+            System.IO.Directory.CreateDirectory(System.IO.Path.GetDirectoryName(path));
+            System.IO.File.WriteAllText(path, "");
+            bool added = LogFile.Append(path, "one\r\n", 1000) && LogFile.Append(path, "two \u2192\r\n", 1000);
+            Eq("log_append", added + " " + System.IO.File.ReadAllText(path), "True one\r\ntwo \u2192\r\n");
+            LogFile.Append(path, text, HelperLog.Limit);
+            string halved = System.IO.File.ReadAllText(path);
+            SelfTest.Check("log_append_past_the_limit_keeps_the_newer_half", halved.Length <= text.Length / 2 + 40 && halved.Length > text.Length / 3 &&
+                           halved.StartsWith("line ", StringComparison.Ordinal) && halved.EndsWith(last, StringComparison.Ordinal), halved.Length + " chars");
         }
 
         // --- words (5.14, 5.15) --------------------------------------------------------------------

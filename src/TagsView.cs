@@ -11,7 +11,8 @@ namespace PoolWatch
         public readonly SegmentGroup Sort;
         int left, right, yReadings, readingsH, yHead, yTable, headerH, rowH, rows, readingCount;
         readonly int[] colX = new int[7];
-        readonly int[] colW = { 70, 0, 100, 120, 150, 110, 150 };
+        const int BarWidth = 150;
+        readonly int[] colW = { 70, 0, 100, 120, 150, 110, BarWidth };
         static readonly string[] headers = { "Tag", "What it is", "Pool", "Objects", "Change per minute", "Size", "" };
         readonly int[] readingX = new int[5];
         string sig = "";
@@ -104,12 +105,15 @@ namespace PoolWatch
                 case 3: return Fmt.Count(row.Objects);
                 case 4: return app.RowsProvisional ? Fmt.Dash : Fmt.Change(row.ChangePerMinute);
                 case 5: return Fmt.Bytes(row.Bytes);
-                default:
-                {
-                    long first = app.RowCount > 0 ? app.Rows[0].Bytes : 0;
-                    return first > 0 ? Math.Max(Px(2), (int)Math.Round(Px(150) * (double)row.Bytes / first)).ToString() : "";
-                }
+                default: return BarLength(row, largest).ToString();
             }
+        }
+
+        long largest;       // among the rows shown, as of the last tick
+
+        public int BarLength(TagRow row, long of)
+        {
+            return AppState.ShareLength(row.Bytes, of, Px(BarWidth), Px(2));
         }
 
         Rectangle ReadingsRect { get { return new Rectangle(0, yReadings, Width, readingsH); } }
@@ -127,6 +131,7 @@ namespace PoolWatch
                 sig = s;
                 Invalidate(ReadingsRect);
             }
+            largest = app.LargestShown(rows);
             for (int r = 0; r < rows && r * Cells < rowSig.Length; r++)
             {
                 for (int c = 0; c < Cells; c++)
@@ -175,16 +180,16 @@ namespace PoolWatch
                 }
             }
             g.FillRectangle(ui.Ink, left, yTable + headerH - hair, right - left, hair);
-            long first = app.RowCount > 0 ? app.Rows[0].Bytes : 0;
+            long most = app.LargestShown(rows);
             for (int r = 0; r < rows; r++)
             {
                 int y = yTable + headerH + r * rowH;
                 if (r >= app.RowCount) break;
                 if (!Dirty(clip, RowRect(r))) continue;
                 g.FillRectangle(ui.Rule, left, y + rowH - hair, right - left, hair);
-                if (first > 0 && Dirty(clip, CellRect(r, Cells - 1)))
+                if (most > 0 && Dirty(clip, CellRect(r, Cells - 1)))
                 {
-                    int len = Math.Max(Px(2), (int)Math.Round(Px(150) * (double)app.Rows[r].Bytes / first));
+                    int len = BarLength(app.Rows[r], most);
                     int barY = y + (rowH - hair) / 2 - Px(2);
                     using (System.Drawing.Drawing2D.GraphicsPath p = Ui.Round(new RectangleF(colX[6], barY, len, Px(4)), Px(2)))
                     {
@@ -292,7 +297,7 @@ namespace PoolWatch
             if (yTable + headerH + rows * rowH > StatusTop) bad += "table runs into the status line; ";
             if (Sort.Left < left + U.Semi.Width("Largest pool tags") + Px(16) + U.Body.Width("Sort by") + Px(8)) bad += "sort control crowds the heading; ";
             if (colX[1] + Px(80) > colX[2]) bad += "what-it-is column too narrow; ";
-            if (colX[6] + Px(150) > right + Px(1)) bad += "share column past the right padding; ";
+            if (colX[6] + Px(BarWidth) > right + Px(1)) bad += "share column past the right padding; ";
             return bad;
         }
 

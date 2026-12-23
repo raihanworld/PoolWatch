@@ -550,10 +550,12 @@ namespace PoolWatch
                 st = Native.NtQuerySystemInformation(Native.SystemPoolTagInformation, tagBuf, tagBufSize, out ret);
                 if (st != Native.StatusInfoLengthMismatch) break;
                 // Rare: the table outgrew the buffer. Grow with headroom so this does not recur.
+                // The new buffer first: if there is no memory for it, the old one stays in use.
                 int newSize = Math.Max(tagBufSize * 2, ret + 64 * 1024);
+                IntPtr larger = Marshal.AllocHGlobal(newSize);
                 Marshal.FreeHGlobal(tagBuf);
+                tagBuf = larger;
                 tagBufSize = newSize;
-                tagBuf = Marshal.AllocHGlobal(tagBufSize);
             }
             TagStatus = st;
             TagLength = ret;

@@ -97,6 +97,9 @@ namespace PoolWatch
         [DllImport("kernel32.dll", SetLastError = true)]
         public static extern bool CloseHandle(IntPtr handle);
 
+        [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+        public static extern uint GetFinalPathNameByHandleW(Microsoft.Win32.SafeHandles.SafeFileHandle file, StringBuilder path, uint length, uint flags);
+
         [DllImport("kernel32.dll", EntryPoint = "SetLastError")]
         public static extern void SetLastErrorCode(uint code);
 

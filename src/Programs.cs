@@ -104,10 +104,12 @@ namespace PoolWatch
                 st = Native.NtQuerySystemInformation(Native.SystemProcessInformation, buf, size, out ret);
                 if (st != Native.StatusInfoLengthMismatch) break;
                 // Processes came and went since the last call: grow with headroom so it does not recur.
+                // The new buffer first: if there is no memory for it, the old one stays in use.
                 int newSize = Math.Max(size, ret) + 64 * 1024;
+                IntPtr larger = Marshal.AllocHGlobal(newSize);
                 Marshal.FreeHGlobal(buf);
+                buf = larger;
                 size = newSize;
-                buf = Marshal.AllocHGlobal(size);
             }
             Status = st;
             Length = ret;

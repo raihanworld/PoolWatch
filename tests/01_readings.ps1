@@ -56,7 +56,10 @@ Near 'commit'             (D 'commit_bytes')              $c['committed bytes'] 
 Near 'commit limit'       (D 'commit_limit_bytes')        $c['commit limit'] 0.1
 Near 'available'          (D 'avail_bytes')               ($c['available mbytes'] * 1MB) 2
 Near 'standby'            (D 'standby_bytes')             ($c['standby cache core bytes'] + $c['standby cache normal priority bytes'] + $c['standby cache reserve bytes']) 3
-Near 'free and zero'      (D 'free_bytes')                $c['free & zero page list bytes'] 10      # these lists move by hundreds of MB a second under load
+# Free memory moves by hundreds of MB between the dump and the counters: 10%, or 256 MB when it is
+# small. (Read at the same moment the two agree: 40 of 40 readings within 0.7 MB, 2026-12-23.)
+$freeRef = $c['free & zero page list bytes']
+Check 'free and zero' ([math]::Abs((D 'free_bytes') - $freeRef) -le [math]::Max(256MB, 0.1 * $freeRef)) ("app {0:N0} MB, reference {1:N0} MB" -f ((D 'free_bytes') / 1MB), ($freeRef / 1MB))
 Near 'physical total'     (D 'phys_total_bytes')          ((Get-CimInstance Win32_OperatingSystem).TotalVisibleMemorySize * 1KB) 0.1
 # Modified memory moves by hundreds of MB a second while programs write: 10%, or 64 MB when it is small.
 $modRef = $c['modified page list bytes']

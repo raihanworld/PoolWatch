@@ -1,16 +1,16 @@
 # Does the window behave? Runs against a TEST-MODE window (spec 7.7), started behind every other
 # window without taking the focus, and drives it with posted mouse and key messages. Test mode
 # keeps its own settings (HKCU\Software\PoolWatch\Test), so your own window and settings are left
-# alone. Pictures are of that window only. Three checks would put a window in front of you or
-# touch your clipboard; they run only when the PC has been idle for two minutes (or with -Force).
+# alone. The window stays outside every display; pictures are of that window only. With -Force it
+# opens on the screen instead and the checks run that put it in front of you, move it to another
+# monitor or use your clipboard: only when you are not using the PC.
 param([switch]$KeepOpen, [switch]$Force)
 . "$PSScriptRoot\common.ps1"
 Add-Type -AssemblyName System.Windows.Forms
-$pw = Start-PoolWatchWindow -TestMode
+$pw = Start-PoolWatchWindow -TestMode -OnScreen:$Force
 if (-not $pw) { Write-Host 'FAIL  the test-mode window did not appear'; exit 1 }
 $h = $pw.MainWindowHandle
 $scale = [Ui]::GetDpiForWindow($h) / 96.0
-$away = $Force -or (Test-UserAway)
 function D { Get-Describe $pw -TestMode }
 function Px([double]$v) { [int][math]::Round($v * $scale) }
 function Get-Bars { foreach ($w in @($h) + @([Ui]::Children($h) | ForEach-Object { $_.Hwnd })) { if (([Ui]::GetWindowLong($w, -16) -band 0x00300000) -ne 0) { return $true } }; $false }
@@ -46,6 +46,7 @@ $views = [ordered]@{
 Write-Host '--- start ---'
 Check 'the window is the test-mode one and is not hung' ($pw.MainWindowTitle -eq 'PoolWatch (test mode)' -and -not [Ui]::IsHungAppWindow($h)) $pw.MainWindowTitle
 Check-NeverInFront 'it started without coming to the front'
+if (-not $Force) { Check-OffScreen $h 'at the start' }
 Set-Client 1180 860
 $d = D
 $c = [Ui]::ClientRect($h)
@@ -109,7 +110,7 @@ Show-View 'Monitor'
 $formats = @(); $readable = $true
 try { $data = [System.Windows.Forms.Clipboard]::GetDataObject(); if ($data) { $formats = @($data.GetFormats($false)) } } catch { $readable = $false }
 $plainOnly = @($formats | Where-Object { $_ -notin 'Text', 'UnicodeText', 'System.String', 'OEMText', 'Locale' }).Count -eq 0
-if (-not $away) { Skip 'copying would replace what is on your clipboard while you work; run with -Force or when the PC is idle' }
+if (-not $Force) { Skip 'copying would replace what is on your clipboard; run with -Force when you are not using the PC' }
 elseif (-not $readable) { Skip 'the clipboard cannot be opened (Windows refuses it while the PC is locked)' }
 elseif (-not $plainOnly) { Skip ('the clipboard holds non-text data ({0}); leaving it alone' -f ($formats -join ', ')) }
 else {
@@ -179,7 +180,13 @@ Set-Client 1180 860
 Write-Host '--- other monitor (a change of scaling), if there is one ---'
 $start = [Ui]::WindowRect($h)
 $other = [System.Windows.Forms.Screen]::AllScreens | Where-Object { -not $_.Bounds.Contains($start.L + 20, $start.T + 20) } | Select-Object -First 1
-if ($other) {
+if (-not $Force) {
+    # The window must refuse to be moved onto a display.
+    [void][Ui]::SetWindowPos($h, [IntPtr]::Zero, 60, 60, 0, 0, 0x0015); Start-Sleep -Milliseconds 300
+    Check-OffScreen $h 'after a request to move it to 60,60'
+    Skip 'another monitor needs the window on the screen; run with -Force when you are not using the PC'
+}
+elseif ($other) {
     $dpi0 = [Ui]::GetDpiForWindow($h)
     [void][Ui]::SetWindowPos($h, [IntPtr]::Zero, ($other.Bounds.X + 60), ($other.Bounds.Y + 60), 0, 0, 0x0015); Start-Sleep -Seconds 3
     $dpi1 = [Ui]::GetDpiForWindow($h); $d = D
@@ -194,7 +201,14 @@ if ($other) {
 } else { Skip 'only one monitor' }
 
 Write-Host '--- second launch and quit ---'
-if ($away) {
+if (-not $Force) {
+    $code = Invoke-PoolWatch @('--test-mode') 15000
+    Start-Sleep -Milliseconds 500
+    Check 'a second launch exits by itself with code 0' ($code -eq 0) "exit code $code"
+    Check 'still exactly one test-mode window' (@(Get-Process $script:ProcName -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle -eq 'PoolWatch (test mode)' }).Count -eq 1) ''
+    Check-OffScreen $h 'after a second launch'
+    Skip 'being in front after a second launch, and "Keep on top", need the window on the screen; run with -Force when you are not using the PC'
+} else {
     $code = Invoke-PoolWatch @('--test-mode') 15000
     Start-Sleep -Milliseconds 500
     Check 'a second launch exits by itself with code 0' ($code -eq 0) "exit code $code"
@@ -208,11 +222,12 @@ if ($away) {
     Check 'press "Keep on top" again' (Press-Control $pw 'Keep on top') ''
     Check 'window no longer topmost' (([Ui]::GetWindowLong($h, -20) -band 0x8) -eq 0 -and -not (Test-Chosen $pw 'Keep on top')) ''
     Show-View 'Monitor'
-} else { Skip 'a second launch and "Keep on top" bring the test window in front of what you are doing; run with -Force or when the PC is idle' }
+}
 Check 'window is not hung' (-not [Ui]::IsHungAppWindow($h)) ''
 Note-Foreground $pw 'the end of the test'
 Note-Activation $pw -TestMode
 Check-NeverInFront 'it never came to the front by itself during the whole test'
+if (-not $Force) { Check-OffScreen $h 'at the end' }
 [void](Save-Capture $pw 'window_final')
 if (-not $KeepOpen) {
     $code = Invoke-PoolWatch @('--test-mode', '--quit') 15000

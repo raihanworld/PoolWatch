@@ -498,6 +498,11 @@ Graph marks:
   been below 60% of the scale for the whole visible span).
 - When there are more samples than pixels, draw one point per pixel column using the maximum in
   that column.
+- **Gaps.** A series is not drawn where there is nothing to draw: its line and its fill end at a
+  value that could not be read, and where no sample arrived for more than 20 s (the PC was
+  asleep, or PoolWatch was held up; four times the slowest update speed), and start again at the
+  next value. With several samples per pixel column, a missing value counts only when it leaves a
+  whole column empty.
 - A move out of RAM leaves a marker: a 1 px vertical line in rule-strong through the paged pool
   plot at that time, with the word `moved` beside it at the top (11 px, ink-3). Scheduled moves
   that happen while the window is open get one too. When two markers are so close that their
@@ -627,14 +632,16 @@ bottom. It always shows the latest sample (it does not follow the hover hairline
    - second line, 12 px ink-3: the tag and its pool (`Toke, paged`), then, when the change is
      not zero, `, +120 objects per minute` (the number a figure);
    - 5 px below, a bar 4 px high in series-1, square at the left and with 2 px corners at the
-     right, as long as the tag's share of the first row's bytes (at least 2 px).
+     right, as long as the tag's share of the largest size among the rows shown (at least 2 px,
+     never wider than the row). Sorted by growth, the largest is often not the first row.
 
    Show as many rows as fit, up to 6, then the link `All pool tags` (shows the Pool tags view).
    If fewer than 2 rows fit, or part 7 is not shown, leave the whole part out.
 9. If the whole of it still fits after six tag rows: 26 px below, heading `Token leak`, then
    three ledger rows (`Tokens leaked` → `0.2 per second`, `Process starts` → `1.0 per second`,
-   `Tokens held` → `3,709,973`), then a 12 px line `Workaround on.` or `Workaround off.` followed
-   by the link `Workaround settings` (shows the Settings view). When Windows' build is one
+   `Tokens held` → `3,709,973`), then a 12 px line `Workaround on.`, `Workaround off.` or, when
+   the value cannot be read, `Workaround state unknown.`, followed 6 px after its words by the
+   link `Workaround settings` (shows the Settings view). When Windows' build is one
    section 8 can judge, 4 px below that, its line about Microsoft's fix (wording in 5.15), 12 px
    ink-3 with figures in ink-2, wrapping to at most two lines.
 
@@ -670,7 +677,7 @@ Padding: 18 px top, 24 px left and right, 24 px bottom.
    | `Objects` | 120 | right | figure |
    | `Change per minute` | 150 | right | figure, signed, ink |
    | `Size` | 110 | right | figure, semibold weight |
-   | (no header) | 150 | left | a 4 px bar in series-1, corner radius 2, share of the first row's bytes |
+   | (no header) | 150 | left | a 4 px bar in series-1, corner radius 2, share of the largest size among the rows shown (whatever the order), never wider than the column |
 
    Header: 12 px text in ink-2, 7 px padding above and below, a 1 px rule in **ink** under it.
    Rows: 7 px padding above and below, 14 px between columns, a 1 px rule in the rule colour
@@ -926,6 +933,7 @@ every position and font from the scale factor. Do not rely on app.config switche
   theme=dark
   bill_visible=True
   live=Live, every 1 s
+  samples=412                        (samples taken since the start; it grows while PoolWatch samples)
   blocked_activations=0              (how often the --background guard had to stop an activation)
   activation=none                    (how a --background window was first activated: none, click,
                                       second_launch or other; not_gated for a normal start)
@@ -980,12 +988,17 @@ window is hidden this way, a notification from the icon says:
 remembered in `TrayHintShown`).
 
 PoolWatch really ends on: `Exit` in the icon's menu, `--quit`, Windows shutting down or the
-owner signing out, and a close request that arrives while the window is already hidden.
+owner signing out, and a close request that arrives while the window is already hidden. When
+Windows only asks whether the session may end (`WM_QUERYENDSESSION`) nothing is stopped yet:
+another program or the owner may still cancel, and PoolWatch then carries on as if nothing had
+happened. Sampling, the icon and the signals of `--quit` and a second launch stop when the
+session really ends.
 
 **While the window is hidden,** what would have gone to the status line goes out as a
 notification from the icon instead, for these only: the result of a move started from the menu
 (`Moved out of RAM. Paged pool in RAM: 5.17 GB → 1.96 GB. Programs take it back in minutes.`, `Cancelled. Nothing was changed.`,
-`Windows refused the request (code 0x…).`) and `Something went wrong. Details are in error.log.`
+`Windows refused the request (code 0x…).`, `The Windows task did not answer. Try again.`) and
+`Something went wrong. Details are in error.log.`
 (at most once in 10 minutes). Scheduled runs never notify.
 
 **Starting with Windows.** A new row at the top of the Settings view's `Window` group:
@@ -1060,8 +1073,10 @@ and the button asks before it moves:
    If Task Scheduler refuses the request, fall back to the prompt path.
 3. Wait without blocking the UI thread, checking on each sample tick:
    - prompt path: the helper process has exited; its exit code is the result;
-   - task path: a new entry of kind `hand` appears at the top of the run log (7.5); its status
-     is the result. After 30 s without one: `The Windows task did not answer. Try again.`
+   - task path: an entry of kind `hand` appears in the run log (7.5) above the entry that was
+     the newest at the press; its status is the result. It need not be the newest: a scheduled
+     run may be logged right after it. After 30 s without one:
+     `The Windows task did not answer. Try again.`
 4. Success (status 0): add the marker at that time; play the live ping; five samples later set
    the status line to `Moved out of RAM. Paged pool in RAM: {before} → {after}. Memory in use:
    {before} → {after}. Programs take it back in minutes.` using the window's own readings
@@ -1190,6 +1205,12 @@ handed back to the UI thread):
 Read it at start, when the Schedule view is shown, after every request below (each tick for up
 to 10 s, until the expected state shows), and again once the known next run has passed.
 
+After a schedule change the expected state is a next run that fits the settings as they are now:
+`Daily at` → that time of day, within the next day; `Every` N minutes → between N minutes after
+the minute the change was saved in and N minutes from now. "Different from the next run before the
+change" is not enough: `Daily at` followed quickly by a new time gives two requests, and a read
+between them shows the first one's next run, which would then stay on screen.
+
 `Run automatically` shows on when `AutoOn` = 1 and the task is active.
 
 | The owner | The window |
@@ -1203,7 +1224,8 @@ to 10 s, until the expected state shows), and again once the known next run has 
 A "request" is `task.Run("sync")` or `task.Run("trim")` on the task. If a request fails
 (the task is missing, disabled or unreadable), treat the task as not installed.
 
-While the window is open it looks at the newest run log entry on every fifth sample tick. A new
+While the window is open it looks at the newest run log entry on every fifth sample tick (on
+every tick while a move by hand is pending). A new
 entry refreshes the bill pane and the Schedule view; a new successful `moved` entry of kind `auto`
 also adds the marker on the paged pool strip and plays the live ping (a move by hand is marked
 by section 6, step 4, so it must not be marked a second time here).
@@ -1273,7 +1295,12 @@ The task's XML (7.3) keeps `--task $(Arg0)`: Task Scheduler must substitute the 
   their ranges (minutes 5 to 1,440; time 00:00 to 23:59; limit 0 to 65,536 MB). A missing or
   malformed value means its default.
 - The helper never starts another program and never writes outside the registry values and the
-  log file named here.
+  log files named here (`helper.log`, and `error.log` after an unexpected error).
+- Those logs lie in a folder any program of the owner's can change, so a link there could send an
+  elevated write somewhere else. After opening a log, and before writing to it, PoolWatch asks
+  Windows where the open file really is (`GetFinalPathNameByHandle`) and writes nothing unless
+  that is still a file of that name in a folder named `PoolWatch`. (Opening may leave an empty
+  file behind the link; no text goes there.)
 - The window never changes the task directly: it could not (the task is highest-privilege), and
   it does not try.
 
@@ -1296,6 +1323,14 @@ every mode accepts `--test-mode` as its **first** argument. In test mode:
   is full screen, 0 means nothing is (whatever is really on the screen), and only when the
   value is missing does the real state count. So a test never depends on what the owner is
   watching;
+- **the window stays off the screen**: it opens to the right of every display and any move is
+  sent back there, also after the displays change; it has no taskbar button
+  (`WS_EX_TOOLWINDOW` without `WS_EX_APPWINDOW`), is never activated (`WS_EX_NOACTIVATE`, the focus
+  gate of `--background` stays closed, and a second launch or `Open` shows it without bringing
+  it forward), and the icon keeps the text of a notification without showing one. A test
+  therefore never comes over what the owner is doing (his rule of 2026-12-22). `--on-screen`,
+  straight after `--test-mode`, gives an ordinary window instead, for the few checks that need
+  one (in front, `Keep on top`, another monitor); the tests use it only with `-Force`;
 - the window may be made larger than the desktop (answer `WM_GETMINMAXINFO` with a maximum
   track size of 16000 x 16000), so the tests can use every size on a small display;
 - the helper log is `helper.test.log`; the describe file is `PoolWatch.Test.describe.txt`;
@@ -1441,7 +1476,8 @@ setting is still `ApplyAtSignIn`) is now:
 
 ## 9. Command line
 
-`--test-mode`, when present, is the first argument (7.7) and may precede any row below.
+`--test-mode`, when present, is the first argument (7.7) and may precede any row below; after it
+may come `--on-screen` (7.7), which only a window start uses.
 
 | Arguments | Behaviour | Exit code |
 |---|---|---|
@@ -1605,9 +1641,11 @@ How, as built and measured in the fourth build (3 to 4 ms per second at 1300 × 
 - **Equivalence check** (in `--selftest`): feed a fixed synthetic history tick by tick through
   the incremental path, then compare the cache with a from-scratch render of the same history
   (allow at most a difference of 2 in any colour channel); run it for the 5 min span at 1 s,
-  the 30 min span at 1 s and the 5 min span at 0.5 s, with a scale change and a trim marker
-  inside the run. The rules that make this exact (x rounded to 1/256 px, y to 1/16 px offset by
-  1/32, a fixed x bias, four lead points, only exactly flat runs lose interior points) are in
+  the 30 min span at 1 s and the 5 min span at 0.5 s, with a scale change, a trim marker,
+  stretches of missing values and 90 s without samples inside the run. The rules that make this
+  exact (x rounded to 1/256 px, y to 1/16 px offset by
+  1/32, a fixed x bias, four lead points, only exactly flat runs lose interior points, and a gap
+  that depends only on the samples on its two sides) are in
   the comments of `src\PlotCache.cs`; keep them.
 - **Per tick, invalidate only** the plot area and the text rectangles whose text changed. The
   top bar, the bill pane and the other views repaint only when one of their strings or states
@@ -1617,7 +1655,7 @@ How, as built and measured in the fourth build (3 to 4 ms per second at 1300 × 
 
 `--selftest` keeps every check of the fourth build that still applies (section 3.1 offsets
 against `GetPerformanceInfo`; class 80 sums; class 22 parses, `Toke` and `Proc` exist, sum of tag
-bytes within 25% of the pool sizes; uint wrap arithmetic; scale rounding; formatting examples;
+bytes between 20% and 105% of the pool sizes; uint wrap arithmetic; scale rounding; formatting examples;
 ring buffer wrap; per-pixel decimation; the token leak rate with known series; the plot cache
 equivalence check) and adds at least:
 
@@ -1648,7 +1686,19 @@ equivalence check) and adds at least:
   fits at the default size at every scale; the Windows build judgement for every row of
   section 8; the helper log's mode names (7.5); when a move by hand asks first (limit, 0 means
   1024 MB, unknown readings); the question fits its places (three lines in the bill pane, one
-  status line at the minimum width) and the gutter's third memory note fits the gutter.
+  status line at the minimum width) and the gutter's third memory note fits the gutter;
+- gaps (5.7): where a line ends and starts again, for missing values and for time without
+  samples, with and without several samples per pixel column, and nothing painted in between;
+- share bars: never wider than their column in either order;
+- the run log entry that answers a move by hand, also with a scheduled run logged after it;
+- the bill pane's workaround line and its link never overlap, whatever the line says;
+- the logs: appended, halved past the limit, and the judgement of where an open log really is.
+
+The tag check was "within 25%" until 2026-12-23. The two figures are not the same thing: the pool
+sizes count whole pages, the tags only the bytes handed out, and how full the pages are varies. On
+the reference PC the tags came to 75% and 66% of the paged pool on 2026-12-03 and to 58% on
+2026-12-23, while the counters of every tag agreed with poolmon. The bounds are there to catch
+a wrong structure or a wrong unit, which is off by far more.
 
 Acceptance tests (the scripts in `tests\` cover 3 to 9):
 

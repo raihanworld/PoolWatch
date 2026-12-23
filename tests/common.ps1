@@ -35,9 +35,12 @@ function Save-PoolSnap([string]$Name) {
 }
 
 # Pool tags are case-sensitive ("Ntfa" and "NtfA" are different tags), so the table must be too.
+# poolmon adds each snapshot to the end of the file, under its own heading: only the last counts,
+# or a tag of an earlier run (even of another boot) would still be expected.
 function Read-PoolSnapOrdinal([string]$Path) {
     $h = New-Object System.Collections.Hashtable ([System.StringComparer]::Ordinal)
     foreach ($l in [IO.File]::ReadAllLines($Path)) {
+        if ($l -match '^\s*Tag\s+Type\s') { $h.Clear(); continue }
         if ($l -match '^ (.{4}) (Paged|Nonp)\s+(\d+)\s+(\d+)\s+(-?\d+)\s+(\d+)\s+(\d+)') {
             $h[$matches[1] + '|' + $matches[2]] = [pscustomobject]@{ Allocs = [int64]$matches[3]; Frees = [int64]$matches[4]; Diff = [int64]$matches[5]; Bytes = [int64]$matches[6] }
         }
@@ -207,6 +210,15 @@ public static class Ui {
         if (SendMessageTimeout(top, msg, IntPtr.Zero, IntPtr.Zero, 0x0002, 5000, out res) == IntPtr.Zero) return false;
         return res.ToInt32() == 1;
     }
+    // The two messages of a shutdown or sign-out: may the session end (the answer), and does it.
+    public static bool AskEndSession(IntPtr top) {
+        IntPtr res;
+        return SendMessageTimeout(top, 0x0011, IntPtr.Zero, IntPtr.Zero, 0x0002, 5000, out res) != IntPtr.Zero && res != IntPtr.Zero;
+    }
+    public static bool EndSession(IntPtr top, bool ends) {
+        IntPtr res;
+        return SendMessageTimeout(top, 0x0016, new IntPtr(ends ? 1 : 0), IntPtr.Zero, 0x0002, 5000, out res) != IntPtr.Zero;
+    }
     public static RECT WindowRect(IntPtr hwnd) { RECT r; GetWindowRect(hwnd, out r); return r; }
     public static RECT ClientRect(IntPtr hwnd) { RECT r; GetClientRect(hwnd, out r); return r; }
 
@@ -294,13 +306,46 @@ function Check-NeverInFront([string]$What = 'the window never came to the front 
         Check 'the app itself never activated the window' $ok ("activation={0}, blocked_before_activation={1}{2}" -f $script:Activation, $script:BlockedBefore, $note)
     }
 }
+# Tests must never come over what the owner is doing (his rule of 2026-12-22). A test-mode window
+# therefore opens outside every display (spec 7.7). Builds before 2026-12-23 do not know how, so
+# they are refused: the text of the option is looked for in the exe itself.
+function Test-OffScreenBuild([string]$Exe = $script:PoolWatchExe) {
+    $b = [IO.File]::ReadAllBytes($Exe)
+    foreach ($skip in 0, 1) { if ([Text.Encoding]::Unicode.GetString($b, $skip, $b.Length - $skip).Contains('--on-screen')) { return $true } }
+    $false
+}
+function Assert-OffScreenBuild {
+    if (-not (Test-OffScreenBuild)) { throw "$($script:PoolWatchExe) would open its test window on the screen. Build it again (build.ps1 -Dev) and set POOLWATCH_EXE to PoolWatch.dev.exe." }
+}
+# '' when the window is where a test window belongs, else what is wrong with it.
+function Get-PlacementFault([IntPtr]$Hwnd) {
+    Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+    $faults = @()
+    $r = [Ui]::WindowRect($Hwnd)
+    if ([Ui]::IsWindowVisible($Hwnd) -and -not [Ui]::IsIconic($Hwnd)) {
+        $rect = [Drawing.Rectangle]::FromLTRB($r.L, $r.T, $r.R, $r.B)
+        foreach ($s in [Windows.Forms.Screen]::AllScreens) { if ($s.Bounds.IntersectsWith($rect)) { $faults += "on $($s.DeviceName) at $($r.L),$($r.T)" } }
+    }
+    $ex = [Ui]::GetWindowLong($Hwnd, -20)
+    if (($ex -band 0x80) -eq 0 -or ($ex -band 0x40000) -ne 0) { $faults += 'has a taskbar button' }
+    if (($ex -band 0x08000000) -eq 0) { $faults += 'can be activated' }
+    if (($ex -band 0x8) -ne 0) { $faults += 'topmost' }
+    if ([Ui]::GetForegroundWindow() -eq $Hwnd) { $faults += 'in front' }
+    $faults -join ', '
+}
+function Check-OffScreen([IntPtr]$Hwnd, [string]$When) {
+    $fault = Get-PlacementFault $Hwnd
+    Check "$When the test window is outside every display, with no taskbar button" ($fault -eq '') $fault
+}
 # Starts the window behind every other window and without taking the focus (--background),
 # unless it is already open. Started directly, not through Explorer: a program Explorer starts
-# is given the right to come to the front.
-function Start-PoolWatchWindow([switch]$TestMode, [int]$WarmUpSeconds = 8) {
+# is given the right to come to the front. -OnScreen gives a test-mode window on the screen, for
+# the few checks that need one: only when the owner has said that now is a good time.
+function Start-PoolWatchWindow([switch]$TestMode, [int]$WarmUpSeconds = 8, [switch]$OnScreen) {
+    if ($TestMode -and -not $OnScreen) { Assert-OffScreenBuild }
     $pw = Get-PoolWatchWindow -TestMode:$TestMode
     if (-not $pw) {
-        $a = $(if ($TestMode) { '--test-mode --background' } else { '--background' })
+        $a = $(if ($TestMode -and $OnScreen) { '--test-mode --on-screen --background' } elseif ($TestMode) { '--test-mode --background' } else { '--background' })
         $psi = New-Object Diagnostics.ProcessStartInfo $script:PoolWatchExe, $a
         $psi.UseShellExecute = $false
         $psi.WorkingDirectory = Split-Path -Parent $script:PoolWatchExe

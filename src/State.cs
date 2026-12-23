@@ -47,6 +47,21 @@ namespace PoolWatch
         public long LargestBytes;
         public uint LargestKey;
 
+        // The size a share bar is measured against (5.7, 5.8): the largest among the first `shown`
+        // rows. Sorted by growth that is often not the first row.
+        public long LargestShown(int shown)
+        {
+            long m = 0;
+            for (int r = 0; r < shown && r < RowCount; r++) m = Math.Max(m, Rows[r].Bytes);
+            return m;
+        }
+
+        public static int ShareLength(long bytes, long largest, int full, int least)
+        {
+            if (largest <= 0) return 0;
+            return (int)Math.Max(least, Math.Min(full, Math.Round(full * (double)bytes / largest)));
+        }
+
         public double PhysTotalBytes;
         public bool ResidentAvailable = true;
 

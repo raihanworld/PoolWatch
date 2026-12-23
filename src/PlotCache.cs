@@ -41,7 +41,8 @@ namespace PoolWatch
         long lastSequence;
         int lastMarkers;
 
-        PointF[] pts = new PointF[256];
+        PointF[] pts = new PointF[256], part = new PointF[256];
+        int[] starts = new int[8];
 
         public int FullRenders, IncrementalRenders;      // for the self-test and timing harness
 
@@ -330,34 +331,47 @@ namespace PoolWatch
 
         void Series(History h, int series, int x0, float yBase, double k, Brush fill, Pen pen, bool clampZero)
         {
-            int n = BuildPoints(h, series, x0, yBase, k, clampZero);
+            int paths;
+            int n = BuildPoints(h, series, x0, yBase, k, clampZero, out paths);
             if (n < 1) return;
             for (int i = 0; i < n; i++) pts[i].X += XBias;   // exact: x is a multiple of 1/256
             g.TranslateTransform(-XBias, 0);
-            if (fill != null && n >= 2)
+            for (int p = 0; p < paths; p++)
             {
-                pts[n] = new PointF(pts[n - 1].X, yBase);
-                pts[n + 1] = new PointF(pts[0].X, yBase);
-                // Aliased: the only visible edge of a fill is its top, which the anti-aliased line
-                // drawn over it covers.
-                g.SmoothingMode = SmoothingMode.None;
-                GdiPlus.FillPolygon(g, fill, pts, n + 2);
-            }
-            if (pen != null)
-            {
-                g.SmoothingMode = SmoothingMode.AntiAlias;
-                GdiPlus.DrawLines(g, pen, pts, n);
+                int a = starts[p], len = (p + 1 < paths ? starts[p + 1] : n) - a;
+                if (len < 2) continue;
+                PointF[] path = pts;
+                if (paths > 1)
+                {
+                    if (part.Length < len + 2) part = new PointF[pts.Length];
+                    Array.Copy(pts, a, part, 0, len);
+                    path = part;
+                }
+                if (fill != null)
+                {
+                    path[len] = new PointF(path[len - 1].X, yBase);
+                    path[len + 1] = new PointF(path[0].X, yBase);
+                    // Aliased: the only visible edge of a fill is its top, which the anti-aliased
+                    // line drawn over it covers.
+                    g.SmoothingMode = SmoothingMode.None;
+                    GdiPlus.FillPolygon(g, fill, path, len + 2);
+                }
+                if (pen != null)
+                {
+                    g.SmoothingMode = SmoothingMode.AntiAlias;
+                    GdiPlus.DrawLines(g, pen, path, len);
+                }
             }
             g.ResetTransform();
         }
 
         // Builds the points of one series that can affect columns from x0 rightwards, starting
         // far enough left that the first point's end cap lies outside them.
-        int BuildPoints(History h, int series, int x0, float yBase, double k, bool clampZero)
+        int BuildPoints(History h, int series, int x0, float yBase, double k, bool clampZero, out int paths)
         {
             double startX = x0 - PenReach() - 3;
             bool bucket = intervalMs / 1000.0 * pps < 1.0;
-            return Build(h, series, pps, offset, startX, bucket, yBase, k, clampZero, ref pts);
+            return Build(h, series, pps, offset, startX, bucket, yBase, k, clampZero, ref pts, ref starts, out paths);
         }
 
         // GDI+ draws the first segment of a path very slightly differently from the same segment
@@ -366,15 +380,23 @@ namespace PoolWatch
         // the same neighbours as in a full redraw, and GDI+ produces identical pixels.
         const int LeadPoints = 4;
 
+        // Gaps (5.7): a path ends at a value that could not be read, and where no sample arrived for
+        // this long: four times the slowest update speed. (A fixed time, not a multiple of the
+        // current speed: the history may hold samples taken at every speed.)
+        public const double GapSeconds = 20;
+
         // Point building, shared with the self-test. With samples closer than a pixel apart each
         // pixel column gets one point at the largest value in it; otherwise every sample is placed
         // at its exact time. Interior points of exactly flat runs (after rounding y) are dropped: the
         // decision depends only on a point and its neighbours, so it is the same however far left
         // the drawing starts. The result starts LeadPoints kept points before startX (or at the
-        // oldest sample).
+        // oldest sample). starts holds the index of the first point of each path; whether a path
+        // ends depends only on the samples on both sides of the gap, so that too is the same
+        // however far left the drawing starts.
         public static int Build(History h, int series, double pps, long offset, double startX, bool bucket,
-                                float yBase, double k, bool clampZero, ref PointF[] pts)
+                                float yBase, double k, bool clampZero, ref PointF[] pts, ref int[] starts, out int paths)
         {
+            paths = 0;
             int n = h.Count;
             if (n == 0) return 0;
             long edgeColumn = (long)Math.Floor(startX + offset);
@@ -383,7 +405,7 @@ namespace PoolWatch
             while (true)
             {
                 int s = bucket ? FirstInColumn(h, pps, edgeColumn - back) : Math.Max(0, edge - back);
-                int count = BuildFrom(h, series, pps, offset, s, bucket, yBase, k, clampZero, ref pts);
+                int count = BuildFrom(h, series, pps, offset, s, bucket, yBase, k, clampZero, ref pts, ref starts, out paths);
                 int before = 0;
                 while (before < count && pts[before].X < startX) before++;
                 // The first point of a build is kept unconditionally, so it must not be one of the
@@ -396,6 +418,13 @@ namespace PoolWatch
                     {
                         Array.Copy(pts, cut, pts, 0, count - cut);
                         count -= cut;
+                        int kept = 0;
+                        for (int p = 0; p < paths; p++)
+                        {
+                            if (starts[p] <= cut) { starts[0] = 0; kept = 1; }
+                            else starts[kept++] = starts[p] - cut;
+                        }
+                        paths = kept;
                     }
                     return count;
                 }
@@ -404,34 +433,48 @@ namespace PoolWatch
         }
 
         static int BuildFrom(History h, int series, double pps, long offset, int s, bool bucket,
-                             float yBase, double k, bool clampZero, ref PointF[] pts)
+                             float yBase, double k, bool clampZero, ref PointF[] pts, ref int[] starts, out int paths)
         {
             int n = h.Count;
             int count = 0;
+            paths = 0;
             if (pts.Length < n - s + 4) pts = new PointF[n - s + 16];
+            bool missing = false;    // a value could not be read since the last one that could
+            double last = 0;         // time of the last value
             if (!bucket)
             {
                 for (int i = s; i < n; i++)
                 {
                     double v = h.Value(series, i);
-                    if (double.IsNaN(v)) continue;
+                    if (double.IsNaN(v)) { missing = true; continue; }
                     if (clampZero && v < 0) v = 0;
-                    Append(pts, ref count, QuantizeX(h.Time(i) * pps - offset), Quantize(yBase - v * k));
+                    double t = h.Time(i);
+                    if (paths == 0 || missing || t - last > GapSeconds) StartPath(ref starts, ref paths, count);
+                    missing = false;
+                    last = t;
+                    Append(pts, ref count, starts[paths - 1], QuantizeX(t * pps - offset), Quantize(yBase - v * k));
                 }
                 return count;
             }
             long cur = long.MinValue;
             double max = 0;
-            bool have = false;
+            bool have = false, starting = false;
             for (int i = s; i < n; i++)
             {
                 double v = h.Value(series, i);
-                if (double.IsNaN(v)) continue;
+                if (double.IsNaN(v)) { missing = true; continue; }
                 if (clampZero && v < 0) v = 0;
-                long col = (long)Math.Floor(h.Time(i) * pps);
+                double t = h.Time(i);
+                long col = (long)Math.Floor(t * pps);
                 if (!have || col != cur)
                 {
-                    if (have) Append(pts, ref count, (float)(cur + 0.5 - offset), Quantize(yBase - max * k));
+                    if (have)
+                    {
+                        if (starting) StartPath(ref starts, ref paths, count);
+                        Append(pts, ref count, starts[paths - 1], (float)(cur + 0.5 - offset), Quantize(yBase - max * k));
+                    }
+                    // A missing value ends the path only when it left a whole column empty.
+                    starting = !have || t - last > GapSeconds || (missing && col - cur > 1);
                     cur = col;
                     max = v;
                     have = true;
@@ -440,9 +483,21 @@ namespace PoolWatch
                 {
                     max = v;
                 }
+                missing = false;
+                last = t;
             }
-            if (have) Append(pts, ref count, (float)(cur + 0.5 - offset), Quantize(yBase - max * k));
+            if (have)
+            {
+                if (starting) StartPath(ref starts, ref paths, count);
+                Append(pts, ref count, starts[paths - 1], (float)(cur + 0.5 - offset), Quantize(yBase - max * k));
+            }
             return count;
+        }
+
+        static void StartPath(ref int[] starts, ref int paths, int at)
+        {
+            if (paths == starts.Length) Array.Resize(ref starts, paths * 2);
+            starts[paths++] = at;
         }
 
         // y on a 1/16 px grid offset by 1/32: flat stretches become exactly flat, and with the pen
@@ -464,11 +519,11 @@ namespace PoolWatch
             return (float)(Math.Floor(x * 256 + 0.5) / 256);
         }
 
-        // Adds a point; if the previous point now sits between two points at exactly its height,
-        // it is dropped (replaced by the new one).
-        static void Append(PointF[] pts, ref int count, float x, float y)
+        // Adds a point to the path that begins at index first; if the previous point now sits between
+        // two points of that path at exactly its height, it is dropped (replaced by the new one).
+        static void Append(PointF[] pts, ref int count, int first, float x, float y)
         {
-            if (count >= 2 && pts[count - 1].Y == y && pts[count - 2].Y == y)
+            if (count - first >= 2 && pts[count - 1].Y == y && pts[count - 2].Y == y)
             {
                 pts[count - 1] = new PointF(x, y);
                 return;

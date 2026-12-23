@@ -1,7 +1,9 @@
 # Runs the tests that need nobody at the keyboard and prints one line per test. About 15 minutes.
-# The window tests use a TEST-MODE window that stays behind your other windows; your own
-# PoolWatch window and settings are not touched. The token-leak workaround is switched off and
-# on a few times and left on. See each script's header for exactly what it touches.
+# The window tests use a TEST-MODE window outside every display: nothing appears on the screen or
+# takes the focus, and your own PoolWatch window and settings are not touched. The token-leak
+# workaround is switched off and on a few times and left on (04_workaround.ps1); that setting is
+# shared by the whole session, so your own PoolWatch may notify you about it. See each script's
+# header for exactly what it touches.
 # 05_elevated.ps1, 06_trim_button.ps1 and 08_schedule_live.ps1 need you to approve a permission
 # prompt and really move memory out of RAM; run them yourself.
 param([string[]]$Only)

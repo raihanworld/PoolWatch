@@ -34,7 +34,7 @@ namespace PoolWatch
     internal sealed class MainForm : Form
     {
         const int WmDpiChanged = 0x02E0, WmSettingChange = 0x001A;
-        const int WsExNoActivate = 0x08000000, WsExToolWindow = 0x00000080, WsExTopMost = 0x00000008;
+        const int WsExNoActivate = 0x08000000, WsExToolWindow = 0x00000080, WsExTopMost = 0x00000008, WsExAppWindow = 0x00040000;
         const int WmActivate = 0x0006;
         public static readonly string[] ViewKeys = { "monitor", "tags", "schedule", "settings" };
 
@@ -50,6 +50,7 @@ namespace PoolWatch
         readonly ToolTip tip = new ToolTip();
         readonly ShotOptions shot;
         bool background;              // the window is shown (or will be) without activation and gated
+        readonly bool offScreen;      // test mode: outside every display, never activated (7.7)
         bool gatedEver;               // the focus gate was closed at least once (Describe)
         Tray tray;
         bool exiting;                 // a real exit: Exit, --quit, the end of the session
@@ -94,7 +95,8 @@ namespace PoolWatch
         Func<TaskState, bool> taskExpect;
         Action<TaskState> taskExpected;
         string logTop = "";
-        DateTime lastNextRun = DateTime.MinValue, passedRun = DateTime.MinValue;
+        DateTime passedRun = DateTime.MinValue;
+        DateTime scheduleSaved = DateTime.MinValue;     // the last schedule change
         double passedRead = -1e9;
 
         RegisteredWaitHandle showWait, quietWait, quitWait;
@@ -107,6 +109,8 @@ namespace PoolWatch
         public MainForm(Sampler sampler, ShotOptions shot, bool background)
         {
             if (shot == null) Instance = this;
+            offScreen = shot == null && AppMode.OffScreen;
+            if (offScreen) background = true;
             // --background: no control may take the focus until the person activates the window.
             if (background)
             {
@@ -166,11 +170,11 @@ namespace PoolWatch
             tip.SetToolTip(monitor.BillMove, Words.MoveTooltip);
             tip.SetToolTip(schedule.MoveNow, Words.MoveTooltip);
 
+            ReadFlt();
             if (shot == null)
             {
-                ReadFlt();
-                // The sign-in switch is on when ApplyAtSignIn is 1 and the Run value points at this exe
-                // (with either command); Start with Windows when its setting is 1 and the same holds.
+                // Start with Windows shows on when its setting is 1 and the Run value points at this exe
+                // (with either command).
                 bool here = !AppMode.Test && RunKey.PointsHere(Program.ExePath);
                 // Keep it on shows on when ApplyAtSignIn is 1 (the test key in test mode).
                 app.SignInChecked = Settings.GetInt("ApplyAtSignIn", 0) == 1;
@@ -192,8 +196,7 @@ namespace PoolWatch
             {
                 ShowInTaskbar = false;
                 StartPosition = FormStartPosition.Manual;
-                Rectangle vs = SystemInformation.VirtualScreen;
-                Location = new Point(vs.Right + 200, vs.Top + 200);
+                Location = BeyondDisplays;
                 FormBorderStyle = FormBorderStyle.None;
             }
             else
@@ -201,6 +204,11 @@ namespace PoolWatch
                 // No AutoScroll (5.4): every view's layout is a function of the client size.
                 restoredBounds = RestoreWindow();
                 if (!restoredBounds) StartPosition = FormStartPosition.WindowsDefaultLocation;
+                if (offScreen)
+                {
+                    StartPosition = FormStartPosition.Manual;
+                    Location = BeyondDisplays;
+                }
             }
             ShowView(current, false);
             SyncAll();
@@ -212,10 +220,23 @@ namespace PoolWatch
             {
                 CreateParams cp = base.CreateParams;
                 if (shot != null) cp.ExStyle |= WsExNoActivate | WsExToolWindow;
+                // Not through ShowInTaskbar: that gives the window a hidden owner, and then no tool
+                // (Process.MainWindowHandle, the tests) finds it as the process's main window.
+                if (offScreen) cp.ExStyle = (cp.ExStyle & ~WsExAppWindow) | WsExNoActivate | WsExToolWindow;
                 // Keep on top through the style, not the TopMost property: Windows Forms focuses a
                 // control of a topmost form when it is shown, and its SetWindowPos may activate.
                 if (shot == null && app.KeepOnTop && FocusGate.Open) cp.ExStyle |= WsExTopMost;
                 return cp;
+            }
+        }
+
+        // To the right of every display: for --shot, and for a test-mode window (7.7).
+        static Point BeyondDisplays
+        {
+            get
+            {
+                Rectangle vs = SystemInformation.VirtualScreen;
+                return new Point(vs.Right + 200, vs.Top + 200);
             }
         }
 
@@ -282,7 +303,7 @@ namespace PoolWatch
             {
                 ClientSize = new Size(Px(1180), Px(860));
             }
-            if (shot == null) FitToWorkingArea(min);
+            if (shot == null && !offScreen) FitToWorkingArea(min);
             UpdateMinimumSize();
             ApplyWindowTheme();
             Relayout();
@@ -434,8 +455,10 @@ namespace PoolWatch
             catch (Exception) { }
         }
 
-        const int WmGetMinMaxInfo = 0x0024, WmWindowPosChanging = 0x0046;
-        const int WindowPosFlags = 32;   // WINDOWPOS.flags: hwnd, hwndInsertAfter (8 bytes each), x, y, cx, cy
+        const int WmGetMinMaxInfo = 0x0024, WmWindowPosChanging = 0x0046, WmDisplayChange = 0x007E;
+        // WINDOWPOS: hwnd, hwndInsertAfter (8 bytes each), x, y, cx, cy, flags.
+        const int WindowPosX = 16, WindowPosY = 20, WindowPosFlags = 32;
+        const int MinimisedAt = -32000;   // where Windows puts a minimised window
         bool ownZOrder;
 
         // Activation attempts stopped by the --background safety net (Describe reports it).
@@ -506,6 +529,17 @@ namespace PoolWatch
                 }
                 return;
             }
+            // A test-mode window stays outside every display, whoever moves it and also after the
+            // displays changed (7.7).
+            if (offScreen && m.Msg == WmWindowPosChanging && ((uint)Marshal.ReadInt32(m.LParam, WindowPosFlags) & Native.SwpNoMove) == 0 &&
+                Marshal.ReadInt32(m.LParam, WindowPosX) != MinimisedAt)
+            {
+                Point away = BeyondDisplays;
+                Marshal.WriteInt32(m.LParam, WindowPosX, away.X);
+                Marshal.WriteInt32(m.LParam, WindowPosY, away.Y);
+            }
+            if (offScreen && m.Msg == WmDisplayChange)
+                Native.SetWindowPos(Handle, IntPtr.Zero, 0, 0, 0, 0, Native.SwpNoSize | Native.SwpNoZOrder | Native.SwpNoActivate);
             // --background safety net: until the person activates the window, no change of position
             // may activate it or raise it. Any request without SWP_NOACTIVATE is a bug somewhere (ours
             // or Windows Forms'); it is made harmless and counted, and the count is in Describe.
@@ -663,7 +697,7 @@ namespace PoolWatch
                 bool want = settings.StartWin.On;
                 bool ok = RunKey.SetStartWithWindows(want, Program.ExePath);
                 app.StartWithWindows = want && RunKey.PointsHere(Program.ExePath);
-                app.SignInChecked = Settings.GetInt("ApplyAtSignIn", 0) == 1 && RunKey.PointsHere(Program.ExePath);
+                app.SignInChecked = Settings.GetInt("ApplyAtSignIn", 0) == 1;
                 if (!ok || app.StartWithWindows != want) SetStatus(Words.WorkaroundRejected, StatusKind.Error);
                 settings.SyncState();
             };
@@ -793,24 +827,26 @@ namespace PoolWatch
         {
             // Closing the window (close button, Alt+F4, the system menu) only hides it (5.18). A
             // real exit is Exit, --quit, the end of the session, or a close request that arrives
-            // while the window is already hidden. Keyed off Visible, as in Orphan Sweeper.
-            bool endSession = e.CloseReason == CloseReason.WindowsShutDown;
-            if (shot == null && !exiting && !endSession && Visible)
+            // while the window is already hidden. Keyed off Visible, as in Orphan Sweeper. (exiting is
+            // also set while Windows asks whether the session may end, see WndProc.)
+            if (shot == null && !exiting && Visible)
             {
                 e.Cancel = true;
                 HideToTray();
                 return;
             }
             if (shot == null) SaveWindowBounds();
-            timer.Stop();
-            if (showWait != null) showWait.Unregister(null);
-            if (quietWait != null) quietWait.Unregister(null);
-            if (quitWait != null) quitWait.Unregister(null);
+            // Nothing is stopped here: Windows Forms also calls this when Windows only asks whether
+            // the session may end, and that may still be cancelled (5.18).
             base.OnFormClosing(e);
         }
 
         protected override void OnFormClosed(FormClosedEventArgs e)
         {
+            timer.Stop();
+            if (showWait != null) showWait.Unregister(null);
+            if (quietWait != null) quietWait.Unregister(null);
+            if (quitWait != null) quitWait.Unregister(null);
             if (tray != null)
             {
                 tray.Dispose();
@@ -826,7 +862,7 @@ namespace PoolWatch
 
         void SaveWindowBounds()
         {
-            if (shot != null || !IsHandleCreated) return;
+            if (shot != null || offScreen || !IsHandleCreated) return;
             Rectangle b = WindowState == FormWindowState.Normal ? Bounds : RestoreBounds;
             Settings.SetString("Window", string.Format(CultureInfo.InvariantCulture, "{0},{1},{2},{3}", b.X, b.Y, b.Width, b.Height));
         }
@@ -898,6 +934,11 @@ namespace PoolWatch
         void OpenFromTray()
         {
             TryDirectAtClick();
+            if (offScreen)
+            {
+                ShowQuietly();
+                return;
+            }
             background = false;
             OpenGate("tray_open");
             if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
@@ -979,6 +1020,11 @@ namespace PoolWatch
 
         void ShowFromSignal()
         {
+            if (offScreen)
+            {
+                ShowQuietly();
+                return;
+            }
             background = false;
             OpenGate("second_launch");
             if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
@@ -1153,8 +1199,6 @@ namespace PoolWatch
             else if (act == KeepAction.DirectTry) TryDirect(v);
         }
 
-        // While waiting: the direct call alone, right here (no thread, no process), logged only
-        // when Windows takes it. The value read back tells; the next tick ends the waiting.
         // The owner's click on the icon, its menu or a notification lets this process make the call
         // for a moment: with Keep it on set and the workaround off, make it at once.
         void TryDirectAtClick()
@@ -1163,6 +1207,8 @@ namespace PoolWatch
             if (shot == null && app.SignInChecked && !app.FltBusy && Flt.TryGet(out v) && v != 0) TryDirect(v);
         }
 
+        // The direct call alone, right here (no thread, no process), logged only when Windows takes
+        // it. The value read back tells; while waiting, the next tick ends the waiting.
         void TryDirect(uint before)
         {
             if (!Flt.SetDirect(0)) return;
@@ -1297,6 +1343,8 @@ namespace PoolWatch
         void StartMove(bool fromMenu)
         {
             if (shot != null || app.MovePending) return;
+            // The report of a move made seconds ago would use this one's "before" figures.
+            reportCountdown = 0;
             moveFromMenu = fromMenu;
             moveBeforeResident = sampler.Current.PagedResidentBytes;
             moveBeforeInUse = sampler.Current.InUseBytes;
@@ -1366,7 +1414,7 @@ namespace PoolWatch
             {
                 moveLogTop = null;
                 EndMove();
-                SetStatus(Words.TaskNoAnswer, StatusKind.Error);
+                MoveResult(Words.TaskNoAnswer, StatusKind.Error, Words.TaskNoAnswer);
             }
         }
 
@@ -1475,20 +1523,23 @@ namespace PoolWatch
         }
 
         // A new run log entry refreshes the views; a new successful automatic move is marked on
-        // the paged pool strip; a new entry of kind hand ends a move requested through the task.
+        // the paged pool strip; a new entry of kind hand ends a move requested through the task,
+        // also when a scheduled run was logged after it.
         void PollRunLog(double now)
         {
-            string top = TopLine();
-            if (top == logTop) return;
+            string[] lines = RunLog.ReadLines();
+            string top = lines.Length > 0 ? lines[0] : "", before = logTop;
+            if (top == before) return;
             logTop = top;
-            app.RunLog = RunLog.Read();
-            RunEntry e = app.LastRun;
-            if (e != null && moveLogTop != null && top != moveLogTop && !e.Auto)
+            app.RunLog = RunLog.ParseAll(lines);
+            RunEntry hand = moveLogTop != null ? RunLog.NewestSince(lines, moveLogTop, false) : null;
+            RunEntry auto = RunLog.NewestSince(lines, before, true);
+            if (hand != null)
             {
                 moveLogTop = null;
-                MoveFinished(e.Result == RunResult.Moved || e.Result == RunResult.Low || e.Result == RunResult.FullScreen ? (int)e.Status : (int)e.Status, now);
+                MoveFinished((int)hand.Status, now);
             }
-            else if (e != null && e.Auto && e.Result == RunResult.Moved && e.Status == 0)
+            else if (auto != null && auto.Result == RunResult.Moved && auto.Status == 0)
             {
                 app.History.AddMarker(now);
                 bar.Ping();
@@ -1529,7 +1580,6 @@ namespace PoolWatch
         {
             taskReading = false;
             app.Task = st;
-            if (st != null && st.NextRun != lastNextRun) lastNextRun = st.NextRun;
             if (taskExpect != null)
             {
                 if (taskExpect(st))
@@ -1744,7 +1794,7 @@ namespace PoolWatch
                 SetStatus(Words.Saved, StatusKind.Success);
                 return;
             }
-            DateTime before = app.NextRun;
+            scheduleSaved = DateTime.Now;
             Request("sync", delegate(int code)
             {
                 if (code != 0)
@@ -1752,7 +1802,9 @@ namespace PoolWatch
                     SetStatus(Words.SetupFailed(code), StatusKind.Error);
                     return;
                 }
-                ReadTask(delegate(TaskState s) { return s != null && s.NextRun != before; }, delegate(TaskState s)
+                // Against the settings as they are when the task is read: after two quick changes the
+                // first one's next run is not taken for the second's.
+                ReadTask(delegate(TaskState s) { return s != null && AutoTask.NextRunFits(app.Auto, s.NextRun, scheduleSaved, DateTime.Now); }, delegate(TaskState s)
                 {
                     if (s != null) SetStatus(Words.SavedNext(s.NextRun, DateTime.Now), StatusKind.Success);
                     else SetStatus(Words.Saved, StatusKind.Success);
@@ -1960,6 +2012,7 @@ namespace PoolWatch
                 sb.Append("theme=").Append(dark ? "dark" : "light").Append('\n');
                 sb.Append("bill_visible=").Append(monitor.BillVisible ? "True" : "False").Append('\n');
                 sb.Append("live=").Append(app.LiveText).Append('\n');
+                sb.Append("samples=").Append(app.History.TotalAdded.ToString(CultureInfo.InvariantCulture)).Append('\n');
                 sb.Append("blocked_activations=").Append(BlockedActivations).Append('\n');
                 sb.Append("activation=").Append(ActivationText).Append('\n');
                 sb.Append("blocked_before_activation=").Append(BlockedBeforeActivation).Append('\n');

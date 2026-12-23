@@ -180,7 +180,8 @@ namespace PoolWatch
         public void Notify(string message)
         {
             Notice = message ?? "";
-            if (!icon.Visible) return;
+            // A test keeps the text (Describe) and shows nothing on the owner's screen (7.7).
+            if (!icon.Visible || AppMode.OffScreen) return;
             try { icon.ShowBalloonTip(8000, Title, Notice, ToolTipIcon.None); }
             catch (Exception) { }
         }

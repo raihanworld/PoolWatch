@@ -29,6 +29,8 @@ namespace PoolWatch
             Guard("bill_checks", BillChecks);
             Guard("v21_live_checks", V21LiveChecks);
             Guard("v21_render_checks", V21RenderChecks);
+            Guard("share_bar_checks", ShareBarChecks);
+            Guard("workaround_link_checks", WorkaroundLinkChecks);
             Guard("focus_gate_checks", FocusGateChecks);
             Guard("activation_call_checks", ActivationCallChecks);
             Guard("marker_word_checks", MarkerWordChecks);
@@ -115,11 +117,13 @@ namespace PoolWatch
                         nonSum += s.NonPagedBytes(i);
                     }
                     double paged = s.Current.PagedBytes, non = s.Current.NonPagedBytes;
-                    double dp = Math.Abs(pagedSum - paged) / paged, dn = Math.Abs(nonSum - non) / non;
-                    Check("class22_paged_bytes_within_25pct_of_paged_pool", dp <= 0.25,
-                          "tags " + I(pagedSum / GB) + " GB, pool " + I(paged / GB) + " GB, " + I(dp * 100) + "% apart");
-                    Check("class22_nonpaged_bytes_within_25pct_of_nonpaged_pool", dn <= 0.25,
-                          "tags " + I(nonSum / GB) + " GB, pool " + I(non / GB) + " GB, " + I(dn * 100) + "% apart");
+                    // Tags count the bytes handed out, the pool sizes whole pages; how full the pages
+                    // are varies (58% to 75% seen). A wrong structure or unit is off by far more.
+                    double dp = pagedSum / paged, dn = nonSum / non;
+                    Check("class22_paged_bytes_20_to_105pct_of_paged_pool", dp >= 0.2 && dp <= 1.05,
+                          "tags " + I(pagedSum / GB) + " GB, pool " + I(paged / GB) + " GB, " + I(dp * 100) + "%");
+                    Check("class22_nonpaged_bytes_20_to_105pct_of_nonpaged_pool", dn >= 0.2 && dn <= 1.05,
+                          "tags " + I(nonSum / GB) + " GB, pool " + I(non / GB) + " GB, " + I(dn * 100) + "%");
                 }
 
                 // A second sample has every derived value.
@@ -219,7 +223,9 @@ namespace PoolWatch
             History d = new History(2000);
             for (int i = 0; i < 800; i++) { v[0] = i; d.AddRaw(i, v); }
             PointF[] pts = new PointF[16];
-            int n = PlotCache.Build(d, 0, 0.125, 0, 0, true, 1000, 1, false, ref pts);
+            int[] starts = new int[1];
+            int paths;
+            int n = PlotCache.Build(d, 0, 0.125, 0, 0, true, 1000, 1, false, ref pts, ref starts, out paths);
             bool dec = n == 100;
             for (int c = 0; dec && c < 100; c++)
                 dec = Math.Abs(pts[c].Y - (1000 - (8 * c + 7) + 1.0 / 32)) < 1e-4 && Math.Abs(pts[c].X - (c + 0.5f)) < 1e-3;
@@ -228,17 +234,18 @@ namespace PoolWatch
             // Fewer samples than pixels: exact positions, starting four points before the left edge.
             History sp = new History(64);
             for (int i = 0; i < 50; i++) { v[0] = i; sp.AddRaw(i, v); }
-            n = PlotCache.Build(sp, 0, 8, 80, 0, false, 100, 1, false, ref pts);
+            n = PlotCache.Build(sp, 0, 8, 80, 0, false, 100, 1, false, ref pts, ref starts, out paths);
             bool sparse = n == 44 && Math.Abs(pts[0].X - (-32f)) < 1e-3 && Math.Abs(pts[n - 1].X - 312f) < 1e-3;
             Check("decimation_sparse_exact_positions", sparse, "points " + n + ", first x " + I(pts[0].X) + ", last x " + I(n > 0 ? pts[n - 1].X : 0));
 
             // Collinear drop: interior points of a flat run go, the bump and its neighbours stay.
             History fl = new History(64);
             for (int i = 0; i < 30; i++) { v[0] = i == 15 ? 9 : 5; fl.AddRaw(i, v); }
-            n = PlotCache.Build(fl, 0, 4, 0, -100, false, 100, 1, false, ref pts);
+            n = PlotCache.Build(fl, 0, 4, 0, -100, false, 100, 1, false, ref pts, ref starts, out paths);
             bool flat = n == 5 && pts[0].X == 0 && pts[1].X == 56 && pts[2].X == 60 && pts[3].X == 64 && pts[4].X == 116;
             Check("collinear_points_dropped", flat, "points " + n);
 
+            GapChecks();
             TokenChecks();
 
             // Change per minute: objects grow 2 per second; snapshots every 10 s.
@@ -429,10 +436,78 @@ namespace PoolWatch
             return d;
         }
 
+        // Where a line ends and starts again (5.7): "paths/points" for a history of one series.
+        static string Paths(double[] times, double[] vals, double pps, bool bucket)
+        {
+            History h = new History(256);
+            double[] v = new double[History.SeriesCount];
+            for (int i = 0; i < times.Length; i++) { v[0] = vals[i]; h.AddRaw(times[i], v); }
+            PointF[] pts = new PointF[4];
+            int[] starts = new int[1];
+            int paths;
+            int n = PlotCache.Build(h, 0, pps, 0, -1e6, bucket, 100, 1, false, ref pts, ref starts, out paths);
+            string s = paths + "/" + n + " at";
+            for (int p = 0; p < paths; p++) s += " " + starts[p];
+            return s;
+        }
+
+        static void GapChecks()
+        {
+            double x = double.NaN;
+            double[] t = { 0, 1, 2, 3, 4, 5, 6, 7 }, ramp = { 1, 2, 3, 4, 5, 6, 7, 8 };
+            Expect("gap_none", Paths(t, ramp, 4, false), "1/8 at 0");
+            Expect("gap_one_missing_value", Paths(t, new double[] { 1, 2, 3, x, 5, 6, 7, 8 }, 4, false), "2/7 at 0 3");
+            Expect("gap_missing_values_at_both_ends", Paths(t, new double[] { x, x, 3, 4, 5, 6, 7, x }, 4, false), "1/5 at 0");
+            Expect("gap_all_missing", Paths(t, new double[] { x, x, x, x, x, x, x, x }, 4, false), "0/0 at");
+            // Level on both sides: no point is dropped across the gap, only inside each part.
+            Expect("gap_between_flat_runs", Paths(t, new double[] { 5, 5, 5, x, 5, 5, 5, 5 }, 4, false), "2/4 at 0 2");
+            Expect("gap_20s_without_samples_is_joined", Paths(new double[] { 0, 1, 2, 3, 23, 24, 25, 26 }, ramp, 4, false), "1/8 at 0");
+            Expect("gap_more_than_20s_without_samples", Paths(new double[] { 0, 1, 2, 3, 24, 25, 26, 27 }, ramp, 4, false), "2/8 at 0 4");
+            // Two samples per pixel column.
+            Expect("gap_columns_none", Paths(t, ramp, 0.5, true), "1/4 at 0");
+            Expect("gap_columns_missing_beside_a_value", Paths(t, new double[] { 1, 2, 3, x, x, 6, 7, 8 }, 0.5, true), "1/4 at 0");
+            Expect("gap_columns_one_left_empty", Paths(t, new double[] { 1, 2, x, x, 5, 6, 7, 8 }, 0.5, true), "2/3 at 0 1");
+            Expect("gap_columns_time", Paths(new double[] { 0, 1, 2, 3, 40, 41, 42, 43 }, ramp, 0.5, true), "2/4 at 0 2");
+
+            // The picture: between two samples 60 s apart only the surface and the gridlines show.
+            using (Ui ui = new Ui(1f, true))
+            {
+                AppState app = new AppState();
+                app.Skin.Ui = ui;
+                app.SpanSeconds = 300;
+                app.PhysTotalBytes = 61.6 * GB;
+                double[] v = new double[History.SeriesCount];
+                for (int s = 0; s < v.Length; s++) v[s] = 10 * GB;
+                v[History.SProcStarts] = v[History.STokGraph] = 4;
+                v[History.SCpu] = 60;
+                v[History.SCpuKernel] = 30;
+                for (int k = 0; k <= 300; k++) if (k <= 120 || k >= 180) app.History.AddRaw(1000 + k, v);
+                using (MonitorView m = new MonitorView(app))
+                {
+                    m.Bounds = new Rectangle(0, 0, 1040, 560);
+                    m.Arrange();
+                    m.Graphs.UpdateScales();
+                    m.Graphs.EnsureCache();
+                    PlotCache c = m.Graphs.Cache;
+                    int inGap = Colours(c, c.Width / 2), beside = Colours(c, c.Width / 4);
+                    Check("gap_paints_nothing", inGap <= 3 && beside > 3, inGap + " colours in the gap, " + beside + " beside it");
+                }
+                app.Skin.Ui = null;
+            }
+        }
+
+        static int Colours(PlotCache c, int x)
+        {
+            System.Collections.Generic.HashSet<int> seen = new System.Collections.Generic.HashSet<int>();
+            for (int y = 0; y < c.Height; y++) seen.Add(c.PixelAt(x, y));
+            return seen.Count;
+        }
+
         // Feeds a synthetic history tick by tick through the incremental path and compares the
         // cache with a from-scratch render of the same history, every 50th tick and at the end. The
         // run contains a jump that grows the paged pool scale, a trim marker, flat stretches,
-        // noise, a NaN, values clamped at zero, skipped paints and timer jitter.
+        // noise, missing values, 90 s without samples, values clamped at zero, skipped paints and
+        // timer jitter.
         static void CacheRun(string name, double span, int intervalMs, float scaleFactor, int ticks, int jumpAt, int trimAt)
         {
             cacheSeed = 7;
@@ -452,6 +527,7 @@ namespace PoolWatch
                     ma.Arrange();
                     GraphsView a = ma.Graphs, b = mb.Graphs;
                     double dt = intervalMs / 1000.0;
+                    int sleepAt = ticks * 2 / 3;
                     double[] v = new double[History.SeriesCount];
                     History h = app.History;
                     int ensureCalls = 0;
@@ -459,7 +535,7 @@ namespace PoolWatch
                     int worstTick = -1;
                     for (int k = 0; k < ticks; k++)
                     {
-                        double t = 1000 + k * dt + (R() - 0.5) * 0.08 * dt;
+                        double t = 1000 + k * dt + (R() - 0.5) * 0.08 * dt + (k >= sleepAt ? 90 : 0);
                         double jump = k >= jumpAt ? 1.6 : 1.0;
                         v[History.SPaged] = (11.1 + 0.02 * Math.Sin(k / 50.0) + 0.0005 * R()) * GB * jump;
                         v[History.SResident] = (2.3 + 0.3 * Math.Sin(k / 80.0)) * GB;
@@ -477,6 +553,9 @@ namespace PoolWatch
                         double cpu = k == ticks / 3 ? double.NaN : 5 + 50 * R();
                         v[History.SCpu] = cpu;
                         v[History.SCpuKernel] = double.IsNaN(cpu) ? double.NaN : cpu * R();
+                        // Readings that failed: a stretch in every series, and every other one for a while.
+                        if ((k >= ticks / 2 && k < ticks / 2 + 7) || (k >= ticks - 90 && k < ticks - 70 && k % 2 == 0) || k == ticks - 40)
+                            for (int s = 0; s < History.SeriesCount; s++) v[s] = double.NaN;
                         h.AddRaw(t, v);
                         if (k == trimAt) h.AddMarker(t);
                         a.UpdateScales();
@@ -784,6 +863,77 @@ namespace PoolWatch
                 painted = Painted(st);
                 Check("v21_settings_fix_line_painted", painted.Contains(w.App.FixLine) && w.App.FixLine.Length > 0, w.App.FixLine);
             }
+        }
+
+        // Share bars stay inside their column when the first row is not the largest (5.7, 5.8).
+        static void ShareBarChecks()
+        {
+            using (Ui ui = new Ui(1f, false))
+            using (Window w = new Window(ui, true))
+            {
+                AppState app = w.App;
+                double[] sizes = { 0.1, 500, 40, 3000, 7, 90 };
+                app.SortGrowth = true;
+                app.RowCount = sizes.Length;
+                for (int r = 0; r < sizes.Length; r++) app.Rows[r].Bytes = (long)(sizes[r] * MB);
+                Check("share_largest_among_rows_shown", app.LargestShown(3) == (long)(500 * MB) && app.LargestShown(40) == (long)(3000 * MB) && app.LargestShown(0) == 0, "");
+                Check("share_length_bounds", AppState.ShareLength(3000, 3000, 150, 2) == 150 && AppState.ShareLength(9000, 3000, 150, 2) == 150 &&
+                      AppState.ShareLength(1500, 3000, 150, 2) == 75 && AppState.ShareLength(1, 3000, 150, 2) == 2 && AppState.ShareLength(5, 0, 150, 2) == 0, "");
+                w.Layout(new Size(1500, 1500));
+                for (int v = 0; v < 2; v++)
+                {
+                    w.Views[v].SyncState();
+                    // Nothing may be painted in the padding right of the bars, and the largest row's
+                    // bar must reach the edge of its column.
+                    Color bar = ((SolidBrush)ui.Series1).Color;
+                    int inPadding = 0, atEdge = 0;
+                    using (Bitmap bmp = Picture(w.Views[v]))
+                    {
+                        int edge = bmp.Width - 24;
+                        for (int y = 0; y < bmp.Height; y++)
+                        {
+                            for (int x = edge + 1; x < bmp.Width; x++) if (bmp.GetPixel(x, y).ToArgb() == bar.ToArgb()) inPadding++;
+                            if (bmp.GetPixel(edge - 6, y).ToArgb() == bar.ToArgb()) atEdge++;
+                        }
+                    }
+                    Check("share_bars_inside_their_column_" + (v == 0 ? "monitor" : "tags"), inPadding == 0 && atEdge >= 3 && atEdge <= 5,
+                          inPadding + " bar pixels in the padding, " + atEdge + " at the edge");
+                }
+            }
+        }
+
+        // The words about the workaround and the link after them (5.7, part 9), in every state.
+        static void WorkaroundLinkChecks()
+        {
+            float[] scales = { 1f, 1.25f, 1.5f, 2f };
+            string bad = "";
+            foreach (float s in scales)
+            {
+                using (Ui ui = new Ui(s, false))
+                using (Window w = new Window(ui, true))
+                {
+                    MonitorView m = (MonitorView)w.Views[0];
+                    w.Layout(new Size(Px(1500, s), Px(1500, s)));
+                    for (int k = 0; k < 4; k++)
+                    {
+                        // On, off, unknown, and on again: the link must follow without a new layout.
+                        w.App.FltKnown = k != 2;
+                        w.App.FltLive = k == 1 ? 200000u : 0u;
+                        m.SyncState();
+                        string words = Painted(m).Find(delegate(string t) { return t.StartsWith("Workaround "); });
+                        int gap = words == null ? -1 : m.WorkaroundLink.Left - m.TagsLink.Left - ui.Note.Width(words);
+                        if (!m.WorkaroundLink.Visible || gap < ui.Px(6) || m.WorkaroundLink.Right > m.Width - ui.Px(24)) bad += s + ": \"" + words + "\" gap " + gap + "; ";
+                    }
+                }
+            }
+            Check("workaround_link_clear_of_its_words", bad.Length == 0, bad);
+        }
+
+        static Bitmap Picture(ViewBase v)
+        {
+            Bitmap bmp = new Bitmap(v.Width, v.Height);
+            using (Graphics g = Graphics.FromImage(bmp)) v.RenderInto(g);
+            return bmp;
         }
 
         static System.Collections.Generic.List<string> Painted(ViewBase v)

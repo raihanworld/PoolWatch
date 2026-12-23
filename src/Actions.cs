@@ -16,6 +16,11 @@ namespace PoolWatch
     {
         public static bool Test;
 
+        // --on-screen, straight after --test-mode. Without it a test-mode window stays outside every
+        // display and never takes the focus, so a test cannot come over the owner's work (7.7).
+        public static bool OnScreen;
+        public static bool OffScreen { get { return Test && !OnScreen; } }
+
         public static string Suffix { get { return Test ? ".Test" : ""; } }
         public static string WindowMutex { get { return @"Local\PoolWatch" + Suffix + ".Window"; } }
         public static string ShowEvent { get { return @"Local\PoolWatch" + Suffix + ".Show"; } }
@@ -623,9 +628,9 @@ namespace PoolWatch
             return applied ? ChildChanged : ChildRefused;
         }
 
-        // --logon: apply 0 at sign-in, then check again at 30 s and 90 s because Windows (or an
-        // app) may set its own value shortly after sign-in. Each checkpoint retries (see
-        // ApplyZeroWithRetries), so the helper ends after about 100 s at most.
+        // --logon: apply 0 at sign-in, then check again at 30, 90, 180 and 300 s because Windows (or
+        // an app) may set its own value shortly after sign-in. Each checkpoint retries (see
+        // ApplyZeroWithRetries), so the helper ends a little over five minutes after its start.
         public static int RunLogon()
         {
             if (Settings.GetInt("ApplyAtSignIn", 0) != 1) return 0;

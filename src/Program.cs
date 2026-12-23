@@ -29,9 +29,12 @@ namespace PoolWatch
             if (args.Length > 0 && string.Equals(args[0], "--test-mode", StringComparison.OrdinalIgnoreCase))
             {
                 AppMode.Test = true;
-                string[] rest = new string[args.Length - 1];
-                Array.Copy(args, 1, rest, 0, rest.Length);
-                args = rest;
+                args = WithoutFirst(args);
+                if (args.Length > 0 && string.Equals(args[0], "--on-screen", StringComparison.OrdinalIgnoreCase))
+                {
+                    AppMode.OnScreen = true;
+                    args = WithoutFirst(args);
+                }
             }
             // Keep it on (section 8): a window or tray start makes the direct call first of all,
             // before anything that could end this process's start-up right.
@@ -58,6 +61,13 @@ namespace PoolWatch
                 ErrorLog.Write("main", ex);
                 return ErrorLog.ExitCode;
             }
+        }
+
+        static string[] WithoutFirst(string[] args)
+        {
+            string[] rest = new string[args.Length - 1];
+            Array.Copy(args, 1, rest, 0, rest.Length);
+            return rest;
         }
 
         static string shotErrorFile;
@@ -153,7 +163,7 @@ namespace PoolWatch
         {
             // A plain second launch lets the first window come to the front: this process was just
             // started by the user and may hand its foreground right on. A --background one does not.
-            if (foreground) Native.AllowSetForegroundWindow(-1);
+            if (foreground && !AppMode.OffScreen) Native.AllowSetForegroundWindow(-1);
             for (int i = 0; i < 20; i++)
             {
                 try

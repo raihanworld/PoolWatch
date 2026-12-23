@@ -184,6 +184,20 @@ namespace PoolWatch
             return list;
         }
 
+        // The newest entry of one kind among those above `known`, which was the newest line
+        // before; null when there is none.
+        public static RunEntry NewestSince(string[] lines, string known, bool auto)
+        {
+            if (lines == null) return null;
+            foreach (string line in lines)
+            {
+                if (line == known) return null;
+                RunEntry e = RunEntry.Parse(line);
+                if (e != null && e.Auto == auto) return e;
+            }
+            return null;
+        }
+
         public static void Add(RunEntry e)
         {
             Write(e);
@@ -335,6 +349,18 @@ namespace PoolWatch
         public static DateTime NextRunFrom(DateTime reported)
         {
             return reported.Year > 1900 ? reported : DateTime.MinValue;
+        }
+
+        // Whether a next run belongs to these settings, registered at some moment from savedAt to
+        // now (7.6). It tells the task as just changed from the task an earlier change left behind.
+        public static bool NextRunFits(AutoSettings s, DateTime next, DateTime savedAt, DateTime now)
+        {
+            if (next == DateTime.MinValue) return false;
+            if (s.Daily)
+                return next.Hour * 60 + next.Minute == s.DailyAt && next > savedAt.AddMinutes(-1) && next <= now.AddDays(1).AddMinutes(1);
+            // BuildXml: the first run is N minutes after the registration's whole minute.
+            DateTime minute = new DateTime(savedAt.Year, savedAt.Month, savedAt.Day, savedAt.Hour, savedAt.Minute, 0);
+            return next >= minute.AddMinutes(s.EveryMinutes) && next <= now.AddMinutes(s.EveryMinutes);
         }
 
         // Equal ignoring case and quotes; 8.3 short names and relative parts are resolved first, so
@@ -683,7 +709,6 @@ namespace PoolWatch
     internal static class HelperLog
     {
         public const int Limit = 64 * 1024;
-        static readonly Encoding Utf8 = new UTF8Encoding(false);
 
         public static string FilePath
         {
@@ -720,7 +745,7 @@ namespace PoolWatch
             {
                 try
                 {
-                    File.AppendAllText(path, line + "\r\n", Utf8);
+                    if (!LogFile.Append(path, line + "\r\n", Limit)) return;
                     written = true;
                 }
                 catch (IOException)
@@ -731,14 +756,6 @@ namespace PoolWatch
                 {
                     return;
                 }
-            }
-            if (!written) return;
-            try
-            {
-                if (new FileInfo(path).Length > Limit) File.WriteAllText(path, KeepNewerHalf(File.ReadAllText(path, Utf8)), Utf8);
-            }
-            catch (Exception)
-            {
             }
         }
 

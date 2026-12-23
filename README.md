@@ -6,7 +6,7 @@ and push the pageable part out of RAM without a restart.**
 [![Latest release](https://img.shields.io/github/v/release/raihanworld/PoolWatch)](https://github.com/raihanworld/PoolWatch/releases/latest)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 ![Windows 10 and 11, x64](https://img.shields.io/badge/Windows-10%20%7C%2011%20x64-0078D6)
-![One 340 KB exe](https://img.shields.io/badge/size-340%20KB-2ea44f)
+![One exe under 400 KB](https://img.shields.io/badge/size-under%20400%20KB-2ea44f)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/monitor-dark.png">
@@ -45,7 +45,7 @@ looking at it, and never uses the network.
 ## Download
 
 **[PoolWatch.exe from the latest release](https://github.com/raihanworld/PoolWatch/releases/latest)**:
-one 340 KB file, no installer.
+one file of less than 400 KB, no installer.
 
 - Needs 64-bit Windows 10 or 11. The .NET Framework it uses is part of Windows.
 - Monitoring needs no administrator rights. Only *Move out of RAM* does, and Windows asks you
@@ -270,7 +270,7 @@ Task Scheduler behaviour that cost the most time, and what earlier builds got wr
 | `PoolWatch.exe --quit` | asks the running copy to exit |
 | `PoolWatch.exe --dump <file>` | writes one reading as text: totals and every pool tag |
 | `PoolWatch.exe --workaround on\|off\|status [file]` | changes or reads the workaround without a window |
-| `PoolWatch.exe --selftest <file>` | runs the 326 built-in checks and writes `PASS` or `FAIL` lines |
+| `PoolWatch.exe --selftest <file>` | runs the built-in checks (more than 400) and writes `PASS` or `FAIL` lines |
 | `PoolWatch.exe --shot <png> --demo [--view tags] [--theme light]` | draws a view to a picture without showing a window |
 
 `--dump` gives you poolmon-style data with no kit installed:
@@ -298,12 +298,13 @@ powershell -ExecutionPolicy Bypass -File build.ps1
 
 ## Tests
 
-- `PoolWatch.exe --selftest out.txt`: 326 checks of the arithmetic, wording, layout at every
+- `PoolWatch.exe --selftest out.txt`: more than 400 checks of the arithmetic, wording, layout at every
   window size and scale, and the scheduling logic.
 - `tests\`: PowerShell scripts that compare readings with `poolmon` and RAMMap, drive a
   test-mode window, measure the processor cost and exercise the scheduled task. Test mode uses
   its own settings key and task and only pretends to move memory, so your own settings stay as
-  they are. `tests\run_unattended.ps1` runs the ones that need nobody at the keyboard; each
+  they are, and its window stays outside your displays, so nothing pops up while you work.
+  `tests\run_unattended.ps1` runs the ones that need nobody at the keyboard; each
   script's header says exactly what it touches.
 
 ## Related

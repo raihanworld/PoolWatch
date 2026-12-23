@@ -200,15 +200,23 @@ namespace PoolWatch
             yWork = yLeakLedger + 3 * leakRowH + 2 * ui.Hair + ui.Px(8);
             fixLines = string.IsNullOrEmpty(app.FixLine) ? 0 : Math.Min(2, FixRich(ui).LineCount(bw));
             leakShown = tagsShown && tagRows == 6 && LeakBottom <= bottomLimit;
-            if (leakShown)
+            PlaceWorkaroundLink(ui);
+        }
+
+        // "Workaround settings" follows the words before it. On and off share one place, so the
+        // link does not move when the workaround is switched.
+        void PlaceWorkaroundLink(Ui ui)
+        {
+            if (!leakShown)
             {
-                WorkaroundLink.FaceOverride = ui.Note;
-                WorkaroundLink.Back = ui.P.Surface;
-                Size wl = WorkaroundLink.Preferred(ui);
-                int wx = bx + ui.Note.Width("Workaround off.") + ui.Px(6);
-                Place(WorkaroundLink, new Rectangle(wx, yWork, wl.Width, wl.Height), true);
+                Place(WorkaroundLink, Rectangle.Empty, false);
+                return;
             }
-            else Place(WorkaroundLink, Rectangle.Empty, false);
+            WorkaroundLink.FaceOverride = ui.Note;
+            WorkaroundLink.Back = ui.P.Surface;
+            Size wl = WorkaroundLink.Preferred(ui);
+            int words = Math.Max(ui.Note.Width("Workaround off."), ui.Note.Width(WorkText()));
+            Place(WorkaroundLink, new Rectangle(bx + words + ui.Px(6), yWork, wl.Width, wl.Height), true);
         }
 
         // The move buttons, or while a move by hand asks first (spec 6) "Move anyway" and "Cancel"
@@ -318,6 +326,7 @@ namespace PoolWatch
             }
             stale = false;
             PlaceMoveButtons(ui);
+            if (billVisible) PlaceWorkaroundLink(ui);
             // Each part repaints only if one of its strings changed.
             if (billVisible) BillTick();
         }
@@ -392,11 +401,11 @@ namespace PoolWatch
             }
             if (tagsShown)
             {
-                long first = app.RowCount > 0 ? Math.Max(1, app.Rows[0].Bytes) : 1;
+                long most = app.LargestShown(tagRows);
                 for (int r = 0; r < tagRows && r < sigTagRow.Length; r++)
                 {
                     string s = r < app.RowCount ? app.Rows[r].Key + " " + Fmt.Bytes(app.Rows[r].Bytes) + " " + TagSecond(app.Rows[r]) + " " +
-                                                  (int)Math.Round(bw * (double)app.Rows[r].Bytes / first) : "";
+                                                  AppState.ShareLength(app.Rows[r].Bytes, most, bw, Px(2)) : "";
                     Part(ref sigTagRow[r], s, TagRowRect(r));
                 }
             }
@@ -798,16 +807,15 @@ namespace PoolWatch
             if (tagsShown)
             {
                 int rowsTop = yTagsHead + ui.Semi.LineHeight;
-                long first = app.RowCount > 0 ? app.Rows[0].Bytes : 0;
+                long most = app.LargestShown(tagRows);
                 for (int r = 0; r < tagRows; r++)
                 {
                     if (!Dirty(clip, TagRowRect(r))) continue;
                     int ry = rowsTop + r * tagRowH;
                     if (r > 0) g.FillRectangle(ui.Rule, bx, ry, bw, hair);
-                    if (r >= app.RowCount || first <= 0) continue;
+                    if (r >= app.RowCount || most <= 0) continue;
                     int barY = ry + Px(6) + ui.Body.LineHeight + ui.Note.LineHeight + Px(5);
-                    int len = Math.Max(Px(2), (int)Math.Round(bw * (double)app.Rows[r].Bytes / first));
-                    ShareBar(g, ui, bx, barY, len);
+                    ShareBar(g, ui, bx, barY, AppState.ShareLength(app.Rows[r].Bytes, most, bw, Px(2)));
                 }
             }
             if (leakShown && Dirty(clip, PartLeak))
